@@ -20,7 +20,7 @@ Use Embedding Kit when you want to move from tabular molecular data (RNA-seq, pr
 - **Beta-KL scheduling** — Schedule the KL-regularization weight across training epochs for stable convergence.
 - **Hyperbolic latent geometry** — Geodesic distances, wrapped-normal sampling, label-tree scoring, cluster trees and pseudotime for hyperbolic and product latent spaces, plus geometry-aware kNN label transfer, label purity and batch mixing.
 - **Protein embeddings** — Generate sequence embeddings from FASTA files using ESM2 models.
-- **Normalization utilities** — Min-max and exponential min-max normalization for expression matrices.
+- **Normalization utilities** — Min-max and exponential min-max normalization for expression matrices, plus library-size, CLR and TF-IDF/LSI transforms for RNA, protein and ATAC counts, label-stratified splits and Macenko H&E stain normalization.
 - **Device auto-detection** — Runs on CPU, CUDA, or Apple Metal GPUs.
 - **Integration metrics** — FOSCTTM, recall@k, modality mixing and entropy, and per-feature reconstruction scores for evaluating embeddings.
 - **Python API** — Composable layers, losses, and model factories for custom pipelines beyond the CLI.
