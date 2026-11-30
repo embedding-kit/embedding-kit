@@ -25,28 +25,50 @@ nav:
       - Datasets: api/datasets.md
       - Files: api/files.md
       - Utilities: api/utilities.md
-      - Preprocessing: api/preprocessing.md
+      - Preprocessing:
+          - Reference: api/preprocessing.md
+          - Assay Data Guide: guides/assay_preprocessing.md
       - Layers:
           - Overview: api/layers/layers.md
           - Layer Info: api/layers/layer_info.md
           - Masked Linear: api/layers/masked_linear.md
           - Pairwise Comparison: api/layers/pairwise_comparison_layer.md
           - Top Scoring Pair: api/layers/tsp.md
+          - Conv Backbone / Decoder: api/layers/conv.md
+          - Product of Experts: api/layers/fusion.md
+          - Gradient Reversal: api/layers/grad_reverse.md
+          - Usage Guide: guides/building_blocks.md
       - Losses:
           - Overview: api/losses/index.md
           - VAE Loss: api/losses/vae_loss.md
+          - Likelihood Losses: api/losses/likelihood.md
+          - Alignment Losses: api/losses/alignment.md
+          - Usage Guide: guides/count_losses.md
       - Constraints:
           - Overview: api/constraints/index.md
       - Metrics:
+          - Neighbourhood: api/metrics/neighbors.md
           - Distance: api/metrics/distance.md
+          - Integration: api/metrics/alignment.md
+          - Reconstruction: api/metrics/reconstruction.md
+          - Evaluation Guide: guides/evaluating_integration.md
       - Estimator:
           - Overview: api/estimator/index.md
           - VAE Estimator: api/estimator/vae_estimator.md
       - Commands:
           - Overview: api/commands/index.md
           - cbio: api/commands/cbio.md
+      - Analysis:
+          - Spatial: api/analysis/spatial.md
+          - Matching: api/analysis/matching.md
+          - Interpretability: api/analysis/interpret.md
+          - Usage Guide: guides/spatial_analysis.md
       - BMEG: api/bmeg.md
       - Pathway: api/pathway.md
+      - Latent Geometry:
+          - Overview: api/geometry.md
+          - Hierarchy: api/analysis/hierarchy.md
+          - Usage Guide: guides/latent_geometry.md
 
 theme: readthedocs
 
