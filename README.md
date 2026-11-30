@@ -24,6 +24,7 @@ Use Embedding Kit when you want to move from tabular molecular data (RNA-seq, pr
 - **Device auto-detection** — Runs on CPU, CUDA, or Apple Metal GPUs.
 - **Integration metrics** — FOSCTTM, recall@k, modality mixing and entropy, and per-feature reconstruction scores for evaluating embeddings.
 - **Python API** — Composable layers, losses, and model factories for custom pipelines beyond the CLI.
+- **Spatial & analysis utilities** — Niche aggregation, image-tile extraction, spatially local batches, sample matching and MNN anchors, integrated gradients and seeding.
 
 ## Installation
 
