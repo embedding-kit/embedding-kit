@@ -3,8 +3,8 @@ import logging
 from typing import Iterator, List, Tuple
 from ..files import LargeCsvReader
 import numpy as np
-import faiss
 import pandas as pd
+from sklearn.decomposition import PCA
 
 logger = logging.getLogger(__name__)
 
@@ -12,9 +12,9 @@ logger = logging.getLogger(__name__)
 # than the whole matrix, so this is a fixed row count and does not scale with the file.
 DEFAULT_PCA_CHUNK_SIZE = 8192
 
-# Rows used to fit the rotation. faiss refits (rather than accumulates) on every
-# ``PCAMatrix.train`` call, so the matrix is trained once on a bounded sample and
-# then applied to the file in chunks.
+# Rows used to fit the rotation. The rotation is fitted once on a bounded sample and
+# then applied to the file in chunks, so neither the fit nor the projection ever
+# materializes the whole matrix.
 DEFAULT_PCA_TRAIN_ROWS = 65536
 
 
@@ -22,17 +22,13 @@ def _iter_rows(csvfile: LargeCsvReader) -> Iterator[Tuple[str, np.ndarray]]:
     """
     Yield ``(key, values)`` for every data row, one row at a time.
 
-    Rows are fetched with :meth:`LargeCsvReader.get` rather than
-    :meth:`LargeCsvReader.read`: ``read`` drops the first field of each row, which
-    silently loses a data column when the file's header line starts with an empty
-    cell (the usual way a labelled matrix is written).
+    Iterating the reader yields the full parsed row (the first field is the sample
+    key), so the key and the data columns are taken from the same row and no column
+    is dropped.
     """
-    keys = list(csvfile._index.keys())
-    with csvfile:
-        for key in keys:
-            row = csvfile.get(key)
-            # the first field is the key column, which is not part of the matrix
-            yield key, np.asarray(list(row)[1:], dtype=np.float32)
+    for row in csvfile:
+        # the first field is the key column, which is not part of the matrix
+        yield row[0], np.asarray(row[1:], dtype=np.float32)
 
 
 def run_pca(input_file: Path | str, pca_size: int, output_file: Path | str | None = None,
@@ -41,9 +37,10 @@ def run_pca(input_file: Path | str, pca_size: int, output_file: Path | str | Non
     """
     Runs PCA on the data from the input file and optionally saves the result.
 
-    The matrix is never materialized in full: the rotation is fitted on the first
-    ``train_rows`` rows and then applied to the file ``chunk_size`` rows at a time,
-    so peak memory tracks one chunk plus the (much narrower) projected result.
+    The matrix is never materialized in full: the rotation is fitted with
+    :class:`sklearn.decomposition.PCA` on the first ``train_rows`` rows and then
+    applied to the file ``chunk_size`` rows at a time, so peak memory tracks one
+    chunk plus the (much narrower) projected result.
 
     Args:
         input_file (Path | str): Path to the input CSV file.
@@ -66,9 +63,8 @@ def run_pca(input_file: Path | str, pca_size: int, output_file: Path | str | Non
     if train_rows < 1:
         raise ValueError(f"train_rows must be a positive integer, got {train_rows}")
 
-    csvfile: LargeCsvReader = LargeCsvReader(input_file, sep="\t",
-                             index_column=0, skip_header=False,
-                             cache_size=128)
+    csvfile: LargeCsvReader = LargeCsvReader(input_file, sep="\t", skip_header=False,
+                                             save_index=False)
     # shape counts the key column, which is not part of the matrix
     n_features = csvfile.shape[1] - 1
     if pca_size > n_features:
@@ -77,8 +73,7 @@ def run_pca(input_file: Path | str, pca_size: int, output_file: Path | str | Non
     logger.info("Training PCA matrix on up to %d rows", train_rows)
     names: List[str] = []
     sample: List[np.ndarray] = []
-    rows = _iter_rows(csvfile)
-    for key, values in rows:
+    for key, values in _iter_rows(csvfile):
         names.append(key)
         if len(sample) < train_rows:
             sample.append(values)
@@ -86,8 +81,8 @@ def run_pca(input_file: Path | str, pca_size: int, output_file: Path | str | Non
     if not sample:
         raise ValueError(f"no data rows found in '{input_file}'")
 
-    mat = faiss.PCAMatrix(n_features, pca_size)
-    mat.train(np.vstack(sample))
+    mat = PCA(n_components=pca_size)
+    mat.fit(np.vstack(sample))
     del sample
 
     logger.info("Applying PCA matrix in %d-row chunks", chunk_size)
@@ -96,10 +91,10 @@ def run_pca(input_file: Path | str, pca_size: int, output_file: Path | str | Non
     for _, values in _iter_rows(csvfile):
         buffer.append(values)
         if len(buffer) >= chunk_size:
-            blocks.append(np.asarray(mat.apply(np.vstack(buffer))))
+            blocks.append(mat.transform(np.vstack(buffer)))
             buffer.clear()
     if buffer:
-        blocks.append(np.asarray(mat.apply(np.vstack(buffer))))
+        blocks.append(mat.transform(np.vstack(buffer)))
 
     data_pca = np.vstack(blocks) if blocks else np.empty((0, pca_size), dtype=np.float32)
     logger.info("PCA applied to %d rows", total_rows)

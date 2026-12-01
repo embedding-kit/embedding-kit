@@ -19,9 +19,12 @@ nav:
           - VAE: api/models/vae.md
           - RNAVAE: api/models/rna_vae.md
           - NetVAE: api/models/net_vae.md
-          - Gaussian HMM: api/models/hmm.md
+          - Pair Prediction: api/models/pair.md
       - Training:
           - Optimize: api/optimize.md
+      - Datasets: api/datasets.md
+      - Files: api/files.md
+      - Utilities: api/utilities.md
       - Preprocessing:
           - Reference: api/preprocessing.md
           - Assay Data Guide: guides/assay_preprocessing.md
