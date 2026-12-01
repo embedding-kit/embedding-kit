@@ -1,4 +1,5 @@
-"""Unit tests for ``embkit.datasets.pair`` (blooms + PairwiseDataset)."""
+"""Unit tests for the Bloom-backed datasets (``embkit.datasets.bloom`` and
+``embkit.datasets.pair``)."""
 import os
 import tempfile
 import unittest
@@ -6,12 +7,8 @@ from unittest import mock
 
 from torch.utils.data import Dataset
 
-from embkit.datasets.pair import (
-    DatasetKeyBloom,
-    PairBloomFilter,
-    PairwiseDataset,
-    _canonical_pair,
-)
+from embkit.datasets.bloom import DatasetKeyBloom, hash_sha256
+from embkit.datasets.pair import PairwiseDataset
 
 
 class _ListDataset(Dataset):
@@ -26,19 +23,13 @@ class _ListDataset(Dataset):
         return self.rows[idx]
 
 
-class TestCanonicalPair(unittest.TestCase):
-    def test_symmetry(self):
-        self.assertEqual(_canonical_pair("a", "b"), _canonical_pair("b", "a"))
-        self.assertEqual(_canonical_pair(1, 2), _canonical_pair(2, 1))
+class TestHashSha256(unittest.TestCase):
+    def test_stable_and_int(self):
+        self.assertEqual(hash_sha256("abc"), hash_sha256("abc"))
+        self.assertIsInstance(hash_sha256("abc"), int)
 
-    def test_identity(self):
-        self.assertEqual(_canonical_pair("x", "x"), ("x", "x"))
-
-    def test_non_comparable_fallback(self):
-        # Mixed types that fail `<` still produce a deterministic,
-        # order-insensitive pair.
-        a, b = object(), object()
-        self.assertEqual(_canonical_pair(a, b), _canonical_pair(b, a))
+    def test_distinct_for_distinct_keys(self):
+        self.assertNotEqual(hash_sha256("a"), hash_sha256("b"))
 
 
 class TestDatasetKeyBloom(unittest.TestCase):
@@ -63,24 +54,6 @@ class TestDatasetKeyBloom(unittest.TestCase):
             for k in ("a", "b", "c"):
                 self.assertIn(k, b2)
             self.assertNotIn("zzz", b2)
-
-
-class TestPairBloomFilter(unittest.TestCase):
-    def setUp(self):
-        self.rows = ["a", "b", "c"]
-
-    def test_present_pair(self):
-        pf = PairBloomFilter(self.rows, hash_item=lambda r: r)
-        self.assertTrue(pf.has("a", "b"))
-        self.assertTrue(pf.has("b", "c"))
-
-    def test_absent_pair(self):
-        pf = PairBloomFilter(self.rows, hash_item=lambda r: r)
-        self.assertFalse(pf.has("a", "zzz"))
-
-    def test_symmetry(self):
-        pf = PairBloomFilter(self.rows, hash_item=lambda r: r)
-        self.assertEqual(pf.has("a", "b"), pf.has("b", "a"))
 
 
 class TestPairwiseDataset(unittest.TestCase):
@@ -108,12 +81,23 @@ class TestPairwiseDataset(unittest.TestCase):
 
     def test_getitem_returns_3tuple(self):
         ds = self._make(n_pairs=10, seed=42)
-        item_a, item_b, pct = ds[0]
-        self.assertIsInstance(item_a, str)
-        self.assertIsInstance(item_b, str)
+        key_a, key_b, pct = ds[0]
+        self.assertIsInstance(key_a, str)
+        self.assertIsInstance(key_b, str)
         self.assertIsInstance(pct, float)
         self.assertGreaterEqual(pct, 0.0)
         self.assertLessEqual(pct, 1.0)
+
+    def test_getitem_returns_keys_not_rows(self):
+        # hash_item maps a row to its key; __getitem__ must yield the key.
+        rows = [{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "d"}]
+        ds = PairwiseDataset([_ListDataset(rows)], n_pairs=10, seed=0,
+                             hash_item=lambda r: r["id"])
+        for i in range(10):
+            key_a, key_b, pct = ds[i]
+            self.assertIsInstance(key_a, str)
+            self.assertIsInstance(key_b, str)
+            self.assertIn(key_a, {"a", "b", "c", "d"})
 
     def test_negative_index_and_out_of_range(self):
         ds = self._make(n_pairs=5, seed=1)
@@ -149,68 +133,37 @@ class TestPairwiseDataset(unittest.TestCase):
         ds = self._make(n_pairs=5, seed=0)
         self.assertEqual(ds._co_occurrence_pct("zzz", "qqq"), 0.0)
 
-    def test_cache_roundtrip(self):
-        ds = self._make(n_pairs=20, seed=3)
-        for i in range(20):
-            ds[i]
+    def test_bloom_files_roundtrip(self):
+        # First construction builds and persists the key blooms; the second
+        # loads them from disk and must produce identical samples.
         with tempfile.TemporaryDirectory() as tmp:
-            p = os.path.join(tmp, "cache.pkl")
-            ds.save_cache(p)
-            ds2 = self._make(n_pairs=20, seed=3)
-            ds2.load_cache(p)
+            paths = [os.path.join(tmp, f"b{i}.bin") for i in range(3)]
+            ds1 = self._make(n_pairs=20, seed=3, bloom_files=paths)
+            for p in paths:
+                self.assertTrue(os.path.exists(p))
+            ds2 = self._make(n_pairs=20, seed=3, bloom_files=paths)
             for i in range(20):
-                self.assertEqual(ds[i], ds2[i])
+                self.assertEqual(ds1[i], ds2[i])
 
-    def test_cache_auto_load_at_construction(self):
-        ds = self._make(n_pairs=10, seed=5)
-        for i in range(10):
-            ds[i]
+    def test_bloom_files_partial_none_entries(self):
+        # None entries are allowed: only some datasets are cached.
         with tempfile.TemporaryDirectory() as tmp:
-            p = os.path.join(tmp, "cache.pkl")
-            ds.save_cache(p)
-            ds2 = self._make(n_pairs=10, seed=5, cache_file=p)
+            paths = [os.path.join(tmp, "b0.bin"), None, None]
+            ds1 = self._make(n_pairs=10, seed=4, bloom_files=paths)
+            self.assertTrue(os.path.exists(paths[0]))
+            ds2 = self._make(n_pairs=10, seed=4, bloom_files=paths)
             for i in range(10):
-                self.assertEqual(ds[i], ds2[i])
+                self.assertEqual(ds1[i], ds2[i])
 
-    def test_denominator_mismatch_on_load(self):
-        ds_any = self._make(n_pairs=10, seed=0, denominator="any")
-        for i in range(5):
-            ds_any[i]
-        with tempfile.TemporaryDirectory() as tmp:
-            p = os.path.join(tmp, "cache.pkl")
-            ds_any.save_cache(p)
-            ds_tot = self._make(n_pairs=10, seed=0, denominator="total")
-            with self.assertRaises(ValueError):
-                ds_tot.load_cache(p)
+    def test_bloom_files_length_mismatch(self):
+        with self.assertRaises(ValueError):
+            self._make(n_pairs=5, bloom_files=["a.bin"])
 
-    def test_n_pairs_mismatch_on_load(self):
-        ds = self._make(n_pairs=10, seed=0)
-        ds[0]
-        with tempfile.TemporaryDirectory() as tmp:
-            p = os.path.join(tmp, "cache.pkl")
-            ds.save_cache(p)
-            ds2 = self._make(n_pairs=11, seed=0)
-            with self.assertRaises(ValueError):
-                ds2.load_cache(p)
-
-    def test_negative_examples_with_pair_bloom(self):
-        # Pairs internal to d0 (a,b,c,d) are positive; any pair with a key
-        # outside d0 (e, f, g, h) is a negative example.
-        pb = PairBloomFilter(self.d0, hash_item=lambda r: r)
-        ds = PairwiseDataset(self.datasets, n_pairs=200,
-                             hash_item=lambda r: r, seed=0, pairwise_bloom=pb)
-        negatives = [i for i in range(200) if ds.is_negative(i)]
-        self.assertGreater(len(negatives), 0)
-        positives = [i for i in range(200) if not ds.is_negative(i)]
-        self.assertGreater(len(positives), 0)
-        for i in negatives:
-            _, _, pct = ds[i]
-            self.assertEqual(pct, 0.0)
-
-    def test_is_negative_false_without_pair_bloom(self):
-        ds = self._make(n_pairs=10, seed=0)
-        for i in range(10):
-            self.assertFalse(ds.is_negative(i))
+    def test_bloom_files_rejected_for_has_capable_dataset(self):
+        b = DatasetKeyBloom(["a", "b"], hash_item=lambda r: r, bloom_capacity=50)
+        with self.assertRaises(ValueError):
+            PairwiseDataset([b], n_pairs=4, hash_item=lambda r: r,
+                            bloom_files=["ignored.bin"])
 
     def test_worker_determinism(self):
         class _FakeWI:
@@ -246,8 +199,7 @@ class TestPairwiseDataset(unittest.TestCase):
         # A dataset that already exposes .has() is used directly.
         b = DatasetKeyBloom(["a", "b"], hash_item=lambda r: r, bloom_capacity=50)
         d = _ListDataset(["a", "b"])
-        ds = PairwiseDataset([d], n_pairs=4,
-                             hash_item=lambda r: r, seed=0)
+        ds = PairwiseDataset([d], n_pairs=4, hash_item=lambda r: r, seed=0)
         self.assertIsNot(ds._key_blooms[0], b)  # plain dataset gets a new bloom
         # But if the dataset itself IS a DatasetKeyBloom, it is reused.
         ds2 = PairwiseDataset([b], n_pairs=4, hash_item=lambda r: r, seed=0)
@@ -267,8 +219,8 @@ class TestPairwiseDataset(unittest.TestCase):
 
     def test_error_on_dataset_without_len(self):
         class NoLen:
-            def __iter__(self):
-                return iter(["a", "b"])
+            def __getitem__(self, idx):
+                return "a"
 
         with self.assertRaises(ValueError):
             PairwiseDataset([NoLen()], n_pairs=10)
