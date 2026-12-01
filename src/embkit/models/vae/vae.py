@@ -396,5 +396,7 @@ class BaseVAE(VAE):
             latent_dim=data["latent_dim"],
             encoder_layers=build(data["encoder_layers"]) if data["encoder_layers"] else None,
             decoder_layers=build(data["decoder_layers"]) if data["decoder_layers"] else None,
-            heads_from_hidden=data.get("heads_from_hidden", False)
+            heads_from_hidden=data.get("heads_from_hidden", False),
+            batch_norm=data.get("batch_norm", False),
+            sampling=data.get("sampling", False)
         )
