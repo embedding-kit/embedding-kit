@@ -69,7 +69,8 @@ class TestTfidfLSI(unittest.TestCase):
         self.assertEqual(out.shape, (40, 4))
 
     def test_feature_filter(self):
-        x = _counts().to_numpy()
+        # copy=True: pandas 3 returns a read-only view from to_numpy() (copy-on-write)
+        x = _counts().to_numpy(copy=True)
         x[:, 0] = 0.0  # never detected
         lsi = TfidfLSI(n_components=3, max_fraction=0.99).fit(x)
         self.assertFalse(lsi.features_[0])

@@ -26,6 +26,9 @@ class TestModelVerification(unittest.TestCase):
         report = run_model_verification(path)
         self.assertTrue(report["healthy"])
         self.assertEqual(report["model_type"], "NetVAE")
+        # NetVAE has no ``latent_dim`` attribute; the factory must fall back to
+        # the encoder's declared width so ``model verify --expected-latent-dim`` works.
+        self.assertEqual(report["declared_latent_dim"], len(self.latent_groups))
 
     def test_net_vae_leakage_failure(self):
         model = NetVAE(features=self.features, latent_groups=self.latent_groups)

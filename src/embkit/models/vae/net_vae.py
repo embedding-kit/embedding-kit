@@ -319,8 +319,9 @@ class NetVAE(VAE):
         Also perform a leakage test to ensure weights outside the
         mask are strictly zero.
         """
-        # Snapshot raw constrained weights before parent checks. Parent deep checks
-        # run forwards that enforce masks in-place, which would otherwise hide leakage.
+        # Snapshot raw constrained weights before parent checks so the leakage test
+        # always reads the parameters as they are, independent of anything the parent
+        # audit does to the module state.
         raw_snapshots = []
         for module, constraint_info in self._iter_pathway_constraints():
             raw_snapshots.append(

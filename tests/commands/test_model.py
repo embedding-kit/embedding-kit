@@ -314,7 +314,7 @@ class TestModelCommands(unittest.TestCase):
             "issues": [],
             "features_count": 2,
             "feature_names": ["G1", "G2"],
-            "deep_audit": {"latent_dim": 1},
+            "declared_latent_dim": 1,
         }
 
         with self.runner.isolated_filesystem():
@@ -337,7 +337,7 @@ class TestModelCommands(unittest.TestCase):
             "issues": [],
             "features_count": 2,
             "feature_names": ["G1", "G2"],
-            "deep_audit": {"latent_dim": 1},
+            "declared_latent_dim": 1,
         }
 
         with self.runner.isolated_filesystem():
@@ -372,7 +372,7 @@ class TestModelCommands(unittest.TestCase):
             "issues": [],
             "features_count": 2,
             "feature_names": ["G1", "G2"],
-            "deep_audit": {"latent_dim": 3},
+            "declared_latent_dim": 3,
         }
 
         with self.runner.isolated_filesystem():

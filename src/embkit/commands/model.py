@@ -357,12 +357,7 @@ def verify(
                     )
 
             if expected_latent_dim is not None:
-                actual_latent_dim = None
-                deep_audit = report.get("deep_audit")
-                if isinstance(deep_audit, dict):
-                    actual_latent_dim = deep_audit.get("latent_dim")
-                if actual_latent_dim is None:
-                    actual_latent_dim = report.get("declared_latent_dim")
+                actual_latent_dim = report.get("declared_latent_dim")
                 if actual_latent_dim is None:
                     strict_issues.append(
                         "Strict check failed: model report does not expose latent dim."
@@ -413,14 +408,6 @@ def verify(
                     click.echo(f"     Mask Sparsity: {layer['effective_sparsity']:.2%}")
                     click.echo(f"     Raw Sparsity:  {layer['raw_sparsity']:.2%}")
                     click.echo(f"     {leak_str}")
-
-            if "deep_audit" in report:
-                audit = report["deep_audit"]
-                click.echo("\n--- Latent Manifold Audit ---")
-                click.echo(f"  Latent Units: {audit.get('latent_dim', 'unknown')}")
-                click.echo(f"  Dead Units: {audit.get('dead_units', 'unknown')}")
-                if "reconstruction_mse" in audit:
-                    click.echo(f"  Reconstruction MSE: {audit['reconstruction_mse']:.4f}")
 
             if "rna_diagnostics" in report:
                 diag = report["rna_diagnostics"]
