@@ -155,6 +155,7 @@ embkit model train-netvae INPUT_PATH PATHWAY_SIF [OPTIONS]
 | `--loss` | `bce-logit` | Loss function: `mse`, `bce`, `bce-logit` |
 | `--min-group-size` | `2` | Minimum group size filter for the pathway feature map (including self if present) |
 | `--group-layer-scale` | `5,2,1` | Comma-separated per-group widths for masked NetVAE layers |
+| `--seed` | `42` | Random seed for Python, NumPy and PyTorch |
 | `--save-stats` | false | Save training statistics |
 
 `NetVAE` takes its per-group widths via the `group_layer_scale` parameter (and serializes it under the `group_layer_scale` key). The `--group-layer-scale` CLI flag maps directly to it.

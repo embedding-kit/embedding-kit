@@ -1,15 +1,19 @@
 import unittest
 from unittest.mock import MagicMock, patch
 import importlib
+import pickle
+import random
 from pathlib import Path
 import json
 
 from click.testing import CliRunner
+import numpy as np
 import torch
 
 from embkit.__main__ import cli_main
 from embkit.files import H5Writer
 from embkit.losses import MSEVAELoss, BCEVAELoss, BCEWithLogitsVAELoss
+from embkit.utilities import set_seed
 
 model_cmd = importlib.import_module("embkit.commands.model")
 
@@ -393,6 +397,94 @@ class TestModelCommands(unittest.TestCase):
 
         self.assertEqual(result.exit_code, 0, msg=result.output)
         self.assertIn("PASS: model integrity checks passed.", result.output)
+
+
+class TestTrainCommandSeeding(unittest.TestCase):
+    """`--seed` must seed every RNG used by the training path, not just torch."""
+
+    def setUp(self):
+        self.runner = CliRunner()
+
+    @staticmethod
+    def _rng_snapshot():
+        return (
+            torch.random.get_rng_state().numpy().tobytes(),
+            pickle.dumps(random.getstate()),
+            np.random.get_state()[1].tobytes(),
+        )
+
+    def _capture_fit(self, fit_mock, captured):
+        def fake_fit(*args, **kwargs):
+            captured["snapshot"] = self._rng_snapshot()
+
+        fit_mock.side_effect = fake_fit
+
+    def _assert_seeded(self, captured, seed):
+        set_seed(seed)
+        self.assertIsNotNone(captured.get("snapshot"), "fit_vae was never called")
+        self.assertEqual(captured["snapshot"], self._rng_snapshot())
+
+    def _run(self, args):
+        with self.runner.isolated_filesystem():
+            with open("rna.tsv", "w", encoding="utf-8") as f:
+                f.write(
+                    "sample\tG1\tG2\tG3\n"
+                    "s1\t1\t2\t3\n"
+                    "s2\t2\t3\t4\n"
+                )
+            result = self.runner.invoke(cli_main, args)
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+
+    @patch.object(model_cmd, "save")
+    @patch.object(model_cmd, "fit_vae")
+    @patch.object(model_cmd, "BaseVAE")
+    def test_train_vae_seeds_all_generators(self, vae_cls, fit_mock, save_mock):
+        vae_cls.return_value = MagicMock(name="vae")
+        captured = {}
+        self._capture_fit(fit_mock, captured)
+        self._run(["model", "train-vae", "rna.tsv", "--epochs", "1", "--seed", "7"])
+        self._assert_seeded(captured, 7)
+
+    @patch.object(model_cmd, "save")
+    @patch.object(model_cmd, "fit_vae")
+    @patch.object(model_cmd, "BaseVAE")
+    def test_train_vae_default_seed(self, vae_cls, fit_mock, save_mock):
+        vae_cls.return_value = MagicMock(name="vae")
+        captured = {}
+        self._capture_fit(fit_mock, captured)
+        self._run(["model", "train-vae", "rna.tsv", "--epochs", "1"])
+        self._assert_seeded(captured, 42)
+
+    @patch.object(model_cmd, "save")
+    @patch.object(model_cmd, "fit_vae")
+    @patch.object(model_cmd, "dataframe_loader", return_value="loader")
+    @patch.object(model_cmd, "NetVAE")
+    def test_train_netvae_seeds_all_generators(self, netvae_cls, loader_mock, fit_mock, save_mock):
+        netvae_cls.return_value = MagicMock(name="netvae")
+        captured = {}
+        self._capture_fit(fit_mock, captured)
+
+        with self.runner.isolated_filesystem():
+            with open("rna.tsv", "w", encoding="utf-8") as f:
+                f.write(
+                    "sample\tG1\tG2\tG3\tG4\n"
+                    "s1\t1\t2\t3\t4\n"
+                    "s2\t4\t3\t2\t1\n"
+                )
+            with open("pathway.sif", "w", encoding="utf-8") as f:
+                f.write(
+                    "TF1\tcontrols-expression-of\tG1\n"
+                    "TF1\tcontrols-expression-of\tG2\n"
+                    "TF2\tcontrols-expression-of\tG3\n"
+                    "TF2\tcontrols-expression-of\tG4\n"
+                )
+            result = self.runner.invoke(
+                cli_main,
+                ["model", "train-netvae", "rna.tsv", "pathway.sif", "--epochs", "1", "--seed", "7"],
+            )
+
+        self.assertEqual(result.exit_code, 0, msg=result.output)
+        self._assert_seeded(captured, 7)
 
 
 if __name__ == "__main__":
