@@ -1,5 +1,6 @@
 import os
 import gzip
+import json
 import pickle
 import tempfile
 import unittest
@@ -39,6 +40,13 @@ class TestLargeCsvReader(unittest.TestCase):
         reader2 = LargeCsvReader(self.path, sep="\t", skip_header=False, save_index=True)
 
         self.assertEqual(reader2[1], ["r2", "3", "4"])
+
+    def test_old_format_index_is_regenerated(self):
+        with open(self.path + ".index", "w") as f:
+            json.dump({"r1": 9, "r2": 16}, f)
+        reader = LargeCsvReader(self.path, sep="\t", skip_header=False, save_index=True)
+
+        self.assertEqual(reader[1], ["r2", "3", "4"])
 
     def test_dataset_line_indexing_offsets_header(self):
         reader = LargeCsvReader(self.path, sep="\t", skip_header=False, save_index=False)
