@@ -19,6 +19,7 @@ from ..preprocessing import ExpMinMaxScaler, get_dataset_nonzero_mask
 from ..datasets import DatasetMask
 from ..losses import get_vae_loss
 from ..pathway import extract_sif_interactions, feature_map_intersect, build_feature_map_indices
+from ..utilities.seed import set_seed
 
 model = click.Group(name="model", help="VAE Model commands.")
 
@@ -68,7 +69,7 @@ def train_vae(input_path: str,
     if bfloat16:
         dtype = torch.bfloat16
 
-    torch.manual_seed(seed)
+    set_seed(seed)
     df = None
     if group is not None:
         if normalize != "none":
@@ -193,6 +194,7 @@ def train_vae(input_path: str,
 @click.option("--min-group-size", type=int, default=2, show_default=True, help="Minimum group size filter for pathway feature map (including self if present).")
 @click.option("--group-layer-scale", default="5,2,1", show_default=True,
               help="Comma-separated per-group widths for NetVAE masked layers.")
+@click.option("--seed", default=42, type=int, show_default=True, help="Random seed for Python, NumPy and PyTorch.")
 @click.option("--save-stats", is_flag=True)
 def train_netvae(input_path: str, pathway_sif:str, out:str,
                 epochs: int, normalize: str,
@@ -201,8 +203,10 @@ def train_netvae(input_path: str, pathway_sif:str, out:str,
                 group_layer_scale: str,
                 min_group_size: int,
                 schedule: str,
+                seed: int,
                 save_stats:bool):
     """Train VAE model from a TSV file."""
+    set_seed(seed)
     df = pd.read_csv(input_path, sep="\t", index_col=0)
 
     feature_map = extract_sif_interactions(pathway_sif)
