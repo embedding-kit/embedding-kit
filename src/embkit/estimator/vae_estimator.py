@@ -6,8 +6,7 @@ from sklearn.base import BaseEstimator
 from sklearn.metrics import mean_squared_error
 import pandas as pd
 
-from ..models.vae.vae import VAE
-from ..models.vae.base_vae import BaseVAE
+from ..models.vae.vae import VAE, BaseVAE
 from ..losses import BCEWithLogitsVAELoss
 
 class VAEEstimator(BaseEstimator):
@@ -40,7 +39,9 @@ class VAEEstimator(BaseEstimator):
         feature_dim = X.shape[1]
         features = list(X.columns)
 
-        vae = VAE(features=features, latent_dim=self.latent_dim)
+        # BaseVAE, not VAE: the base container takes an encoder/decoder pair and would
+        # silently swallow `features`/`latent_dim`, leaving a model with no encoder.
+        vae = BaseVAE(features=features, latent_dim=self.latent_dim)
 
         device = self.device or ('cuda' if torch.cuda.is_available() else 'cpu')
         device = torch.device(device)
@@ -76,6 +77,8 @@ class VAEEstimator(BaseEstimator):
         self.model.eval()
         with torch.no_grad():
             x = torch.tensor(X.values, dtype=torch.float32, device=next(self.model.parameters()).device)
-            mu, _, _ = self.model.encoder(x)
+            # EncoderOutput is a NamedTuple, so unpacking it by position happens to
+            # work; name the field so the code does not depend on the field order.
+            mu = self.model.encoder(x).mu
             recon = self.model.decoder(mu).cpu().numpy()
         return -mean_squared_error(X.values, recon)

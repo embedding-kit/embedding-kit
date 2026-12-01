@@ -1,3 +1,4 @@
+import json
 import unittest
 import torch
 import os
@@ -66,6 +67,23 @@ class TestModelVerification(unittest.TestCase):
         report = run_model_verification(path)
         self.assertFalse(report["healthy"])
         self.assertTrue(any("NaN" in issue for issue in report["issues"]))
+
+    def test_ffnn_to_dict_is_json_serializable(self):
+        # ``to_dict`` used to hand back the live LayerList, which json.dumps rejects
+        from embkit.factory.layers import Layer, LayerList
+        model = FFNN(input_dim=4, output_dim=2,
+                     layers=LayerList(layers=[Layer(8), Layer(6)], output_activation="sigmoid"))
+        payload = json.dumps(model.to_dict())
+        rebuilt = FFNN.from_dict(json.loads(payload))
+        self.assertIsInstance(rebuilt._params["layers"], LayerList)
+        self.assertEqual([tuple(p.shape) for p in rebuilt.parameters()],
+                         [tuple(p.shape) for p in model.parameters()])
+        rebuilt.load_state_dict(model.state_dict())
+        x = torch.randn(3, 4)
+        self.assertTrue(torch.allclose(model.eval()(x), rebuilt.eval()(x)))
+        # a layer-less FFNN must also round-trip
+        self.assertIsNone(json.loads(json.dumps(FFNN(input_dim=4, output_dim=2).to_dict()))["layers"])
+        self.assertEqual(FFNN.from_dict(FFNN(input_dim=4, output_dim=2).to_dict()).output_dim, 2)
 
 if __name__ == "__main__":
     unittest.main()

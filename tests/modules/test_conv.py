@@ -127,6 +127,15 @@ class TestConvVAE(unittest.TestCase):
         self.assertTrue(torch.allclose(model.encode(x), loaded.encode(x)))
         self.assertTrue(torch.allclose(model(x).recon, loaded(x).recon))
 
+    def test_verify_integrity_without_features(self):
+        # a composed VAE has no ``features`` attribute; the verifier must fall back to
+        # the encoder's declared width instead of crashing
+        model = self._model()
+        self.assertFalse(hasattr(model, "features"))
+        report = model.verify_integrity()
+        self.assertTrue(report["healthy"], msg=str(report["issues"]))
+        self.assertEqual(report["features_count"], model.encoder.feature_dim)
+
 
 if __name__ == "__main__":
     unittest.main()

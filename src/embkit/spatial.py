@@ -120,7 +120,10 @@ def neighborhood_aggregate(X: Matrix, coords: np.ndarray, k: int = 6, kernel: st
         sigma: Gaussian width (see :func:`neighborhood_weights`).
         include_self: Add each row to its own neighbourhood.
         groups: Optional group label per row (e.g. slide); neighbours are then
-            searched within each group only, so slides do not mix.
+            searched within each group only, so slides do not mix. A group with
+            fewer than ``k + 1`` rows uses as many neighbours as it has, and a
+            group with a single row has no neighbours so its row is all zeros
+            (unless ``include_self``, in which case it is the row itself).
 
     Returns:
         Matrix of the same shape as ``X`` (sparse in, sparse out).
@@ -135,7 +138,14 @@ def neighborhood_aggregate(X: Matrix, coords: np.ndarray, k: int = 6, kernel: st
     agg = sp.lil_matrix(X.shape) if sp.issparse(X) else np.zeros(X.shape, dtype=float)
     for g in np.unique(groups):
         rows = np.flatnonzero(groups == g)
-        agg[rows] = neighborhood_aggregate(X[rows], coords[rows], k, kernel, sigma, include_self)
+        if rows.size == 1:
+            # no within-group neighbour exists; only the row itself can contribute
+            if include_self:
+                agg[rows] = X[rows]
+            continue
+        # a small slide must degrade to fewer neighbours rather than abort the aggregation
+        kg = min(int(k), rows.size - 1)
+        agg[rows] = neighborhood_aggregate(X[rows], coords[rows], kg, kernel, sigma, include_self)
     return agg.tocsr() if sp.issparse(X) else agg
 
 

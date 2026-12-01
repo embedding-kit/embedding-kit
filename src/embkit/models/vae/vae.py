@@ -174,9 +174,16 @@ class VAE(nn.Module):
         Returns:
             A dictionary containing the audit results.
         """
+        # Composed models (e.g. a conv VAE built from an encoder/decoder pair) do not
+        # carry a feature-name list, so fall back to the encoder's input width.
+        features = getattr(self, "features", None)
+        features_count = len(features) if features is not None else None
+        if features_count is None and self.encoder is not None:
+            features_count = getattr(self.encoder, "feature_dim", None)
+
         report = {
             "model_type": self.__class__.__name__,
-            "features_count": len(self.features),
+            "features_count": features_count,
             "healthy": True,
             "issues": []
         }
