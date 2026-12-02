@@ -75,7 +75,10 @@ def cluster_tree(z: ArrayLike, labels: Sequence[Hashable], root: Optional[Hashab
     centroids, names = cluster_centroids(z, labels, geometry, hyperbolic_dim, curvature)
     D = pairwise_latent_distance(centroids, geometry=geometry, hyperbolic_dim=hyperbolic_dim, curvature=curvature)
     np.fill_diagonal(D, 0.0)
-    mst = minimum_spanning_tree(sp.csr_matrix(D)).toarray()
+    # scipy treats 0 as "no edge", so coincident centroids need a tiny positive weight to stay connected
+    W = D.copy()
+    W[(W == 0) & ~np.eye(len(names), dtype=bool)] = np.finfo(W.dtype).tiny
+    mst = minimum_spanning_tree(sp.csr_matrix(W)).toarray()
     adj = (mst + mst.T) > 0
     if root is None:
         r = int(np.argmin(np.linalg.norm(centroids, axis=1)))
