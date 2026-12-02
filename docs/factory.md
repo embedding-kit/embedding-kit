@@ -25,6 +25,8 @@ save(vae, "my_model.model")
 vae2 = load("my_model.model")
 ```
 
+**Security:** `.model` files are Python pickles, and `factory.load` reads them with `torch.load(..., weights_only=False)`. Loading a file can therefore execute arbitrary code. Only load `.model` files you created or that come from a source you trust.
+
 ### Layer and LayerList
 
 Layers are described as **configuration objects**, not `nn.Module` instances, before training. This separation means the architecture can be serialized cleanly.

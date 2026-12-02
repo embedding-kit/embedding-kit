@@ -98,7 +98,11 @@ def save(model, path):
     torch.save(state, path)
 
 def load(path, device=None, dtype=None):
-    """Load a serialized model from ``path`` and optionally move its tensors."""
+    """Load a serialized model from ``path`` and optionally move its tensors.
+
+    ``.model`` files are loaded with ``weights_only=False``, so loading one can
+    execute arbitrary code. Only load files from sources you trust.
+    """
     state_dict = torch.load(path, map_location=device, weights_only=False)
     desc = state_dict.pop("__model__", None)
     if desc is None:
