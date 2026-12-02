@@ -111,10 +111,11 @@ class TestSpatialBlockSampler(unittest.TestCase):
     def test_covers_all_points_with_local_batches(self):
         coords = _grid(8)
         sampler = S.SpatialBlockSampler(coords, batch_size=9, seed=0)
+        n_batches = len(sampler)
         batches = list(sampler)
         seen = set(i for b in batches for i in b)
         self.assertEqual(seen, set(range(64)))
-        self.assertEqual(len(sampler), 8)
+        self.assertEqual(n_batches, len(batches))
         for b in batches:
             spread = coords[b].max(0) - coords[b].min(0)
             self.assertTrue((spread <= 4).all())

@@ -234,25 +234,34 @@ class SpatialBlockSampler(Sampler[List[int]]):
         self._members = [np.flatnonzero(labels == g) for g in np.unique(labels)]
         self._trees = [NearestNeighbors().fit(self.coords[m]) for m in self._members]
         self._group_of = labels
+        self._batches, self._batches_epoch = None, None
+
+    def _epoch_batches(self) -> List[List[int]]:
+        if self._batches_epoch != self._epoch:
+            rng = np.random.default_rng(self.seed + self._epoch)
+            unseen = np.ones(len(self.coords), dtype=bool)
+            batches = []
+            for seed_spot in rng.permutation(len(self.coords)):
+                if not unseen[seed_spot]:
+                    continue
+                g = self._group_of[seed_spot]
+                members = self._members[g]
+                k = min(self.batch_size, len(members))
+                if k < 2:
+                    unseen[members] = False
+                    continue
+                local = self._trees[g].kneighbors(self.coords[seed_spot][None, :], n_neighbors=k,
+                                                  return_distance=False)[0]
+                batch = members[local]
+                unseen[batch] = False
+                batches.append(batch.tolist())
+            self._batches, self._batches_epoch = batches, self._epoch
+        return self._batches
 
     def __len__(self) -> int:
-        return int(sum(np.ceil(len(m) / self.batch_size) for m in self._members))
+        return len(self._epoch_batches())
 
     def __iter__(self) -> Iterator[List[int]]:
-        rng = np.random.default_rng(self.seed + self._epoch)
+        batches = self._epoch_batches()
         self._epoch += 1
-        unseen = np.ones(len(self.coords), dtype=bool)
-        for seed_spot in rng.permutation(len(self.coords)):
-            if not unseen[seed_spot]:
-                continue
-            g = self._group_of[seed_spot]
-            members = self._members[g]
-            k = min(self.batch_size, len(members))
-            if k < 2:
-                unseen[members] = False
-                continue
-            local = self._trees[g].kneighbors(self.coords[seed_spot][None, :], n_neighbors=k,
-                                              return_distance=False)[0]
-            batch = members[local]
-            unseen[batch] = False
-            yield batch.tolist()
+        return iter(batches)
