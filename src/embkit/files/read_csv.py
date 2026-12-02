@@ -255,7 +255,12 @@ class LargeCsvReader(Dataset):
         """Loads a pre-existing index file into memory."""
         logger.info("Loading index from '%s'...", self.index_path)
         with open(self.index_path, 'r') as f:
-            self._line_offsets = json.load(f)
+            line_offsets = json.load(f)
+
+        if not isinstance(line_offsets, list):
+            self._generate_index()
+            return
+        self._line_offsets = line_offsets
 
         with self._open() as f:
             self._read_header(f)
