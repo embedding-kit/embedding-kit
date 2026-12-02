@@ -55,15 +55,19 @@ class TestVectorizeVariantCount(unittest.TestCase):
         self.assertEqual(result["chr1_0001"], 1)
         self.assertEqual(result["chr1_0000"], 0)
 
-    def test_bin_boundary_overlap(self):
-        """The shared boundary point (start of bin N+1 == end of bin N) is counted
-        in *both* adjacent bins because the implementation uses inclusive comparisons
-        on both ends."""
-        # bin 0: [1, 1_000_001], bin 1: [1_000_001, 2_000_001]
+    def test_bin_boundary_counted_once(self):
+        """The start of bin N+1 is counted only in bin N+1, not in bin N."""
+        # bin 0: [1, 1_000_001), bin 1: [1_000_001, 2_000_001)
         df = self._make_df([("chr1", 1_000_001)])
         result = vectorize_variant_count(df)
-        self.assertEqual(result["chr1_0000"], 1)
+        self.assertEqual(result["chr1_0000"], 0)
         self.assertEqual(result["chr1_0001"], 1)
+
+    def test_last_base_of_chromosome_counted(self):
+        """The final base of a chromosome is counted in its last bin."""
+        df = self._make_df([("chr1", chromosome_length["chr1"])])
+        result = vectorize_variant_count(df)
+        self.assertEqual(result["chr1_0248"], 1)
 
     def test_bin_boundary_inclusive_start(self):
         """The start of each bin (i) is inclusive."""
