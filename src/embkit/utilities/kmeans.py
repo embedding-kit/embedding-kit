@@ -5,7 +5,7 @@ import pandas as pd
 from sklearn.cluster import KMeans
 
 
-def run_kmeans(input_file: Path | str, chunk_size: int = 1000, n_iter=10, sample_size: int = 1000000, k: int = 10, verbose: bool = False, max_points_per_centroid: int = 100000, output_file: Path | str | None = None) -> np.ndarray:
+def run_kmeans(input_file: Path | str, chunk_size: int = 1000, n_iter=10, sample_size: int = 1000000, k: int = 10, verbose: bool = False, max_points_per_centroid: int = 100000, output_file: Path | str | None = None, seed: int = 0) -> np.ndarray:
     """
     Runs KMeans clustering on the data from the input file and optionally saves the cluster assignments.
     
@@ -18,7 +18,8 @@ def run_kmeans(input_file: Path | str, chunk_size: int = 1000, n_iter=10, sample
         verbose (bool): Whether to print progress messages.
         max_points_per_centroid (int): Maximum number of points per centroid.
         output_file (Path | str | None): Optional path to save the cluster assignments as a CSV file.
-        
+        seed (int): Random seed for the training subsample and KMeans initialization.
+
     Returns:
         np.ndarray: Array of cluster assignments for each data point.
     """
@@ -31,13 +32,14 @@ def run_kmeans(input_file: Path | str, chunk_size: int = 1000, n_iter=10, sample
     training_data = data
     max_training_points = k * max_points_per_centroid
     if len(data) > max_training_points:
-        sample_indices = np.random.choice(len(data), max_training_points, replace=False)
+        sample_indices = np.random.default_rng(seed).choice(len(data), max_training_points, replace=False)
         training_data = data[sample_indices]
 
     kmeans = KMeans(
         n_clusters=k,
         max_iter=n_iter,
         n_init=10,
+        random_state=seed,
         verbose=int(verbose),
     )
     kmeans.fit(training_data)

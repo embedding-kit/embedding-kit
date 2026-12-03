@@ -47,6 +47,15 @@ class TestUtilities(unittest.TestCase):
         np.testing.assert_array_equal(written.iloc[:, 0].to_numpy(), labels)
         self.assertEqual(list(written.index), ["a", "b", "c", "d"])
 
+    def test_run_kmeans_is_reproducible_with_seed(self):
+        path = os.path.join(self.tmp.name, "random.tsv")
+        pd.DataFrame(np.random.default_rng(1).normal(size=(200, 3))).to_csv(path, sep="\t", header=False)
+
+        first = run_kmeans(path, k=5, max_points_per_centroid=20, seed=3)
+        second = run_kmeans(path, k=5, max_points_per_centroid=20, seed=3)
+
+        np.testing.assert_array_equal(first, second)
+
     def test_run_pca_returns_requested_components(self):
         result = run_pca(self.input_path, pca_size=1)
 
