@@ -67,6 +67,30 @@ class TestIntegratedGradients(unittest.TestCase):
         attr = integrated_gradients(lambda z: (z ** 2).sum(), torch.ones(2, 2), steps=4)
         self.assertEqual(attr.shape, (2, 2))
 
+    def test_completeness_nonlinear_low_steps(self):
+        # f(v) = sum(v**3) from a zero baseline has exact IG x**3, so the attributions
+        # must sum to f(x) - f(0). A rectangle rule normalized by `steps` overshoots by
+        # ~1/(2*steps) and never converges as fast as the trapezoid rule's O(1/steps**2),
+        # so the error must shrink ~4x each time `steps` doubles.
+        x = torch.tensor([[1.0, -0.5, 2.0], [0.25, 1.5, -1.0]])
+        f = lambda z: (z ** 3).sum()
+        exact = (x ** 3).sum(dim=1)
+        errors = []
+        for steps in (8, 16, 32, 64):
+            attr = integrated_gradients(f, x, steps=steps)
+            errors.append(float((attr.sum(dim=1) - exact).abs().max()))
+        self.assertLess(errors[-1], 2e-3)
+        for prev, nxt in zip(errors, errors[1:]):
+            self.assertLess(nxt, prev, msg="completeness error is not converging")
+        # second-order convergence: doubling `steps` cuts the error by ~4x. A `steps`
+        # normalization would only halve the error, leaving a ~1/(2*steps) bias.
+        for prev, nxt in zip(errors, errors[1:]):
+            self.assertGreater(prev / nxt, 3.0, msg="completeness error is not second-order")
+
+    def test_steps_below_two_rejected(self):
+        with self.assertRaises(ValueError):
+            integrated_gradients(lambda z: z.sum(), torch.ones(2, 2), steps=1)
+
 
 class TestSetSeed(unittest.TestCase):
     def test_reproducible(self):

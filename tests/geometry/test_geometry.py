@@ -1,6 +1,7 @@
 """Unit tests for ``embkit.geometry`` (hyperbolic / product latent geometry)."""
 
 import unittest
+import warnings
 
 import numpy as np
 import torch
@@ -237,6 +238,21 @@ class TestTrees(unittest.TestCase):
         out = G.hierarchy_metrics(rng.normal(size=(50, 3)), rng.integers(0, 5, 50), dist,
                                   geometry="hyperbolic", n_pairs=200)
         self.assertEqual(set(out), {"dist_spearman", "rel_distortion"})
+
+    def test_hierarchy_metrics_degenerate_inputs(self):
+        rng = np.random.default_rng(0)
+        # every label negative -> nothing to score
+        dist, _, _ = G.tree_distance_matrix(self.parents)
+        with self.assertRaises(ValueError):
+            G.hierarchy_metrics(rng.normal(size=(20, 3)), np.full(20, -1), dist)
+        # a single-label tree has no positive tree distances: nan, not a 0/0 crash
+        one = G.tree_distance_matrix({"root": None})[0]
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            out = G.hierarchy_metrics(rng.normal(size=(20, 3)), np.zeros(20, dtype=int), one, n_pairs=50)
+        self.assertEqual([str(w.message) for w in caught], [])
+        self.assertTrue(np.isnan(out["dist_spearman"]))
+        self.assertTrue(np.isnan(out["rel_distortion"]))
 
 
 if __name__ == "__main__":

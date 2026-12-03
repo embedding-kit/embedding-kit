@@ -69,7 +69,8 @@ class TestTfidfLSI(unittest.TestCase):
         self.assertEqual(out.shape, (40, 4))
 
     def test_feature_filter(self):
-        x = _counts().to_numpy()
+        # copy=True: pandas 3 returns a read-only view from to_numpy() (copy-on-write)
+        x = _counts().to_numpy(copy=True)
         x[:, 0] = 0.0  # never detected
         lsi = TfidfLSI(n_components=3, max_fraction=0.99).fit(x)
         self.assertFalse(lsi.features_[0])
@@ -113,6 +114,21 @@ class TestSplitByLabel(unittest.TestCase):
         out = split_by_label(self.labels, max_per_label=10)
         self.assertEqual(len(out["train"]), 24)
         self.assertEqual(len(out["test"]) + len(out["val"]) + len(out["train"]), 100)
+
+    def test_cap_overflow_goes_to_test(self):
+        # the docstring promises capped-out samples land in test, not validation
+        out = split_by_label(self.labels, train_fraction=0.6, val_fraction=0.2, train_cap=5)
+        allidx = np.concatenate([out["train"], out["val"], out["test"]])
+        self.assertEqual(sorted(allidx.tolist()), list(range(100)))  # still a partition
+        self.assertEqual(len(out["train"]), 15)
+        # uncapped val would be int(0.2*n) per label = 10 + 6 + 4 = 20
+        self.assertEqual(len(out["val"]), 20)
+        self.assertEqual(len(out["test"]), 65)
+        # val keeps its own region: it must not absorb the train overflow
+        out_val = split_by_label(self.labels, train_fraction=0.6, val_fraction=0.2, val_cap=1)
+        self.assertEqual(len(out_val["val"]), 3)
+        self.assertEqual(len(out_val["train"]), 60)
+        self.assertEqual(len(out_val["test"]), 37)
 
     def test_errors(self):
         with self.assertRaises(ValueError):

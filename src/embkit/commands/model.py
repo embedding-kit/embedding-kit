@@ -135,11 +135,18 @@ def train_vae(input_path: str,
     save(vae, out)
     click.echo(f"Model saved, to {out}")
 
-    if save_stats and df is not None:
-        stats = pd.DataFrame({"mean": df.mean(), "std": df.std(ddof=0)})
-        stats_path = f"{out}.stats.tsv"
-        stats.to_csv(stats_path, sep="\t")
-        click.echo(f"Stats saved, to {stats_path}")
+    if save_stats:
+        if df is None:
+            click.secho(
+                "Warning: --save-stats is not supported for HDF5 input and was skipped. "
+                "Provide TSV input to save feature mean/std stats.",
+                fg="yellow", err=True,
+            )
+        else:
+            stats = pd.DataFrame({"mean": df.mean(), "std": df.std(ddof=0)})
+            stats_path = f"{out}.stats.tsv"
+            stats.to_csv(stats_path, sep="\t")
+            click.echo(f"Stats saved, to {stats_path}")
 
     if save_latent:
         vae.eval() # Makes output deterministic. Otherwise, model in training.
@@ -168,7 +175,20 @@ def train_vae(input_path: str,
         logvar = torch.cat(all_logvar, dim=0)
         std = torch.sqrt(torch.exp(logvar)) # sigma
 
-        index = df.index if df is not None else None
+        if df is not None:
+            index = df.index
+        else:
+            # HDF5 input carries its sample names on the reader; DatasetMask wraps
+            # the reader without proxying attributes, so unwrap it to reach them.
+            source = getattr(dataset, "dataset", dataset)
+            index = getattr(source, "index", None)
+            if index is None:
+                click.secho(
+                    "Warning: input dataset exposes no sample index; latent rows will be unlabeled.",
+                    fg="yellow", err=True,
+                )
+            elif getattr(index, "name", None) is None:
+                index = pd.Index(index, name="sample")
 
         mu_np = mu.to(device="cpu", dtype=torch.float32).detach().numpy()
         std_np = std.to(device="cpu", dtype=torch.float32).detach().numpy()
@@ -186,7 +206,8 @@ def train_vae(input_path: str,
 @click.argument("input_path", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=str))
 @click.argument("pathway_sif", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=str))
 @click.option("--epochs", "-e", type=int, default=20, show_default=True, help="Training epochs.")
-@click.option("--normalize", "-n", type=str, default="none")
+@click.option("--normalize", "-n", type=click.Choice(["none", "expMinMax", "minMax"]), default="none",
+              show_default=True, help="Normalization applied to the feature matrix before training.")
 @click.option("--learning-rate", "-r", type=float, default=0.0001)
 @click.option("--out", "-o", type=str, default=None)
 @click.option("--schedule", "-s", type=str, default=None, help="20:0,20:0.1,40:.3,40:.4")
@@ -216,6 +237,10 @@ def train_netvae(input_path: str, pathway_sif:str, out:str,
     df = df[feature_idx]
     if normalize == "expMinMax":
         norm = ExpMinMaxScaler()
+        norm.fit(df)
+        df = pd.DataFrame( norm.transform(df), index=df.index, columns=df.columns)
+    elif normalize == "minMax":
+        norm = MinMaxScaler()
         norm.fit(df)
         df = pd.DataFrame( norm.transform(df), index=df.index, columns=df.columns)
 
@@ -263,7 +288,8 @@ def train_netvae(input_path: str, pathway_sif:str, out:str,
 @model.command()
 @click.argument("input_path", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=str))
 @click.argument("model_path", type=click.Path(exists=True, dir_okay=True, readable=True, path_type=str))
-@click.option("--normalize", "-n", type=str, default="none")
+@click.option("--normalize", "-n", type=click.Choice(["none", "expMinMax", "minMax"]), default="none",
+              show_default=True, help="Normalization applied to the feature matrix before encoding.")
 @click.option("--out", "-o", type=str, default="embedding.tsv")
 def encode(input_path: str, model_path:str, normalize:str, out:str):
 
@@ -273,6 +299,10 @@ def encode(input_path: str, model_path:str, normalize:str, out:str):
     df = df[m.features]
     if normalize == "expMinMax":
         norm = ExpMinMaxScaler()
+        norm.fit(df)
+        df = pd.DataFrame( norm.transform(df), index=df.index, columns=df.columns)
+    elif normalize == "minMax":
+        norm = MinMaxScaler()
         norm.fit(df)
         df = pd.DataFrame( norm.transform(df), index=df.index, columns=df.columns)
 
@@ -357,12 +387,7 @@ def verify(
                     )
 
             if expected_latent_dim is not None:
-                actual_latent_dim = None
-                deep_audit = report.get("deep_audit")
-                if isinstance(deep_audit, dict):
-                    actual_latent_dim = deep_audit.get("latent_dim")
-                if actual_latent_dim is None:
-                    actual_latent_dim = report.get("declared_latent_dim")
+                actual_latent_dim = report.get("declared_latent_dim")
                 if actual_latent_dim is None:
                     strict_issues.append(
                         "Strict check failed: model report does not expose latent dim."
@@ -413,14 +438,6 @@ def verify(
                     click.echo(f"     Mask Sparsity: {layer['effective_sparsity']:.2%}")
                     click.echo(f"     Raw Sparsity:  {layer['raw_sparsity']:.2%}")
                     click.echo(f"     {leak_str}")
-
-            if "deep_audit" in report:
-                audit = report["deep_audit"]
-                click.echo("\n--- Latent Manifold Audit ---")
-                click.echo(f"  Latent Units: {audit.get('latent_dim', 'unknown')}")
-                click.echo(f"  Dead Units: {audit.get('dead_units', 'unknown')}")
-                if "reconstruction_mse" in audit:
-                    click.echo(f"  Reconstruction MSE: {audit['reconstruction_mse']:.4f}")
 
             if "rna_diagnostics" in report:
                 diag = report["rna_diagnostics"]

@@ -55,20 +55,25 @@ class FFNN(nn.Module):
         return self.layers(x)
 
     def to_dict(self) -> Dict[str, Any]:
+        layers = self._params["layers"]
         return {
             "input_dim": self.input_dim,
             "output_dim": self.output_dim,
-            "layers": self._params["layers"],
+            # store the description, not the live LayerList, so the dict is JSON-serializable
+            "layers": layers.to_dict() if layers else None,
             "batch_norm": self._params["batch_norm"],
             "history": getattr(self, "history", {}) or {}
         }
 
     @classmethod
     def from_dict(cls, d: Dict[str, Any]):
+        layers = d.get("layers")
+        if isinstance(layers, dict):
+            layers = LayerList.from_dict(layers)
         model = cls(
             input_dim=d["input_dim"],
             output_dim=d["output_dim"],
-            layers=d.get("layers"),
+            layers=layers,
             batch_norm=d.get("batch_norm", False)
         )
         model.history = d.get("history") or {}

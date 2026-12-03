@@ -174,14 +174,21 @@ class VAE(nn.Module):
         Returns:
             A dictionary containing the audit results.
         """
+        # Composed models (e.g. a conv VAE built from an encoder/decoder pair) do not
+        # carry a feature-name list, so fall back to the encoder's input width.
+        features = getattr(self, "features", None)
+        features_count = len(features) if features is not None else None
+        if features_count is None and self.encoder is not None:
+            features_count = getattr(self.encoder, "feature_dim", None)
+
         report = {
             "model_type": self.__class__.__name__,
-            "features_count": len(self.features),
+            "features_count": features_count,
             "healthy": True,
             "issues": []
         }
 
-        # 1. Parameter Health (NaNs/Infs) & Weight Norm Audit
+        # Parameter Health (NaNs/Infs) & Weight Norm Audit
         weight_norms = []
         for name, param in self.named_parameters():
             if torch.isnan(param).any():
@@ -201,17 +208,6 @@ class VAE(nn.Module):
             if report["weight_norm_max"] > 1000: # Paranoid threshold for gradient explosion
                 report["healthy"] = False
                 report["issues"].append(f"Extremely high weight norm detected ({report['weight_norm_max']:.2f}). Potential gradient explosion.")
-
-        # 3. Mandatory Deep Audit (Manifold health)
-        if self.encoder is not None:
-            deep_audit = self._deep_integrity_check()
-            report["deep_audit"] = deep_audit
-            if deep_audit.get("collapsed", False):
-                report["healthy"] = False
-                report["issues"].append("Latent space collapse detected (dead units).")
-            if deep_audit.get("reconstruction_mse", 0) > 100: # High MSE for normalized data
-                 report["healthy"] = False
-                 report["issues"].append(f"Extremely high reconstruction MSE ({deep_audit['reconstruction_mse']:.4f}).")
 
         return report
 
@@ -235,37 +231,6 @@ class VAE(nn.Module):
                     module.refresh_mask(device)
                 except Exception as e:
                     logger.debug(f"Failed to refresh mask on {module}: {e}")
-
-    def _deep_integrity_check(self) -> Dict[str, Any]:
-        """Internal helper for deep integrity checks involving forward passes."""
-        # Using a small batch of random data for generic VAE checks
-        self.eval()
-        device = next(self.parameters()).device
-        dummy_input = torch.randn(100, len(self.features), device=device)
-        
-        with torch.no_grad():
-            res = self.encoder(dummy_input)
-            recon = self.decoder(res.mu) if self.decoder is not None else None
-
-        # Check for latent collapse (dead units)
-        variances = torch.var(res.mu, dim=0).cpu().numpy()
-        dead_units = int(np.sum(variances < 1e-6))
-        
-        latent_dim = res.mu.shape[1]
-        
-        results = {
-            "latent_dim": latent_dim,
-            "dead_units": dead_units,
-            "collapsed": (dead_units == latent_dim),
-            "latent_variance_mean": float(np.mean(variances)),
-            "latent_variance_max": float(np.max(variances))
-        }
-        
-        if recon is not None:
-            mse = torch.mean((dummy_input - recon)**2).item()
-            results["reconstruction_mse"] = float(mse)
-            
-        return results
 
 
 

@@ -39,6 +39,7 @@ Provided here:
 Ported from UniVII (``univii.geometry``).
 """
 import math
+import warnings
 from typing import Dict, Mapping, Optional, Sequence, Tuple, Union
 
 import numpy as np
@@ -526,7 +527,13 @@ def hierarchy_metrics(z: ArrayLike, labels: Sequence[int], dist: ArrayLike, dept
         Dict with ``dist_spearman`` (rank agreement of latent vs tree distance),
         ``rel_distortion`` (mean relative error after the best single rescaling)
         and, if ``depth`` is given, ``radius_depth`` (rank agreement of latent
-        radius with label depth).
+        radius with label depth). Scores that cannot be defined for the input
+        (a tree with no distinct labels, a constant latent radius) are ``nan``
+        rather than a silent 0/0.
+
+    Raises:
+        ValueError: If no sample carries a usable label, i.e. every entry of
+            ``labels`` is negative or out of range for ``dist``.
     """
     from scipy.stats import spearmanr
 
@@ -534,14 +541,25 @@ def hierarchy_metrics(z: ArrayLike, labels: Sequence[int], dist: ArrayLike, dept
     labels = np.asarray(labels)
     dist = np.asarray(dist, dtype=float)
     keep = np.flatnonzero((labels >= 0) & (labels < dist.shape[0]))
+    if keep.size == 0:
+        raise ValueError("no labelled samples: every label is negative or outside the range of `dist`")
     rng = np.random.default_rng(seed)
     i, j = rng.choice(keep, n_pairs), rng.choice(keep, n_pairs)
     d_lat = latent_distance(z_np[i], z_np[j], geometry, hyperbolic_dim, curvature)
     d_tree = dist[labels[i], labels[j]]
-    out = {"dist_spearman": float(spearmanr(d_lat, d_tree)[0])}
-    ok = d_tree > 0
-    s = (d_lat[ok] * d_tree[ok]).sum() / (d_tree[ok] ** 2).sum()
-    out["rel_distortion"] = float(np.mean(np.abs(d_lat[ok] - s * d_tree[ok]) / (s * d_tree[ok])))
-    if depth is not None:
-        out["radius_depth"] = float(spearmanr(latent_radius(z_np[keep]), np.asarray(depth)[labels[keep]])[0])
+    # a single label makes every tree distance identical, and a constant latent radius
+    # is likewise degenerate; spearmanr reports both as warnings but nan is the
+    # documented answer, so silence the warning and report nan
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        out = {"dist_spearman": float(spearmanr(d_lat, d_tree)[0])}
+        ok = d_tree > 0
+        if not ok.any():
+            # a single label (or a tree with no positive distances) leaves nothing to rescale
+            out["rel_distortion"] = float("nan")
+        else:
+            s = (d_lat[ok] * d_tree[ok]).sum() / (d_tree[ok] ** 2).sum()
+            out["rel_distortion"] = float(np.mean(np.abs(d_lat[ok] - s * d_tree[ok]) / (s * d_tree[ok])))
+        if depth is not None:
+            out["radius_depth"] = float(spearmanr(latent_radius(z_np[keep]), np.asarray(depth)[labels[keep]])[0])
     return out
