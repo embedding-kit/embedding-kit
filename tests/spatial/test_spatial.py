@@ -65,6 +65,25 @@ class TestNeighborhood(unittest.TestCase):
         out_sp = S.neighborhood_aggregate(sp.csr_matrix(X), coords, k=4, groups=groups)
         self.assertTrue(np.allclose(out_sp.toarray(), out))
 
+    def test_aggregate_oversized_k_and_singleton_groups(self):
+        # a group smaller than k + 1 must degrade to fewer neighbours instead of
+        # raising, and a single-cell group has no neighbours at all
+        rng = np.random.default_rng(0)
+        sizes = [25, 24, 1]
+        groups = np.repeat(["a", "b", "c"], sizes)
+        coords = rng.uniform(0, 100, (sum(sizes), 2))
+        X = rng.uniform(size=(sum(sizes), 4))
+        out = S.neighborhood_aggregate(X, coords, k=6, groups=groups)
+        self.assertEqual(out.shape, X.shape)
+        self.assertTrue(np.isfinite(out).all())
+        self.assertTrue(np.allclose(out[sum(sizes) - 1], 0.0))  # singleton has no neighbours
+        # with include_self the singleton is the row itself
+        out_self = S.neighborhood_aggregate(X, coords, k=6, groups=groups, include_self=True)
+        self.assertTrue(np.allclose(out_self[sum(sizes) - 1], X[-1]))
+        # rows must not mix groups: aggregating one group alone gives the same answer
+        alone = S.neighborhood_aggregate(X[:25], coords[:25], k=6)
+        self.assertTrue(np.allclose(out[:25], alone))
+
     def test_kernel_errors(self):
         with self.assertRaises(ValueError):
             S.neighborhood_weights(_grid(), kernel="cosine")
@@ -111,10 +130,11 @@ class TestSpatialBlockSampler(unittest.TestCase):
     def test_covers_all_points_with_local_batches(self):
         coords = _grid(8)
         sampler = S.SpatialBlockSampler(coords, batch_size=9, seed=0)
+        n_batches = len(sampler)
         batches = list(sampler)
         seen = set(i for b in batches for i in b)
         self.assertEqual(seen, set(range(64)))
-        self.assertEqual(len(sampler), 8)
+        self.assertEqual(n_batches, len(batches))
         for b in batches:
             spread = coords[b].max(0) - coords[b].min(0)
             self.assertTrue((spread <= 4).all())

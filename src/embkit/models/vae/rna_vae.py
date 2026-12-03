@@ -67,7 +67,14 @@ class RNAEncoder(Encoder):
             layers=layers,
             batch_norm=batch_norm,
         )
-        
+
+        # The parent always builds z_mean / z_log_var Linear heads, but this encoder
+        # replaces them with the BatchNorm + ReLU heads below. Drop the unused ones so
+        # they do not sit in the state_dict, consume optimizer state, or pollute the
+        # weight-norm audit.
+        del self.z_mean
+        del self.z_log_var
+
         # Build custom latent heads with BatchNorm + ReLU
         # Linear -> BatchNorm -> ReLU (matching TensorFlow)
         self.z_mean_linear = nn.Linear(self._final_width, latent_dim)
@@ -178,6 +185,7 @@ class RNAVAE(VAE):
         super().__init__(encoder=encoder, decoder=decoder)
         self.features = features
         self.latent_dim = latent_dim
+        self._initialize_weights()
 
     def _initialize_weights(self):
         """Initialize weights with glorot_uniform like TensorFlow"""

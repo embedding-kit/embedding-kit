@@ -61,14 +61,15 @@ def vectorize_variant_count( variant_df, bin_size=1000000, seq_col="chr", pos_co
     for chrom, length in chromosome_length.items():
         for i in range(1, length, bin_size): # last bin for each chromosome might not equal 1MB depending on the chr length
             bin_label = f'{chrom}_{counter:04d}'
-            bins.append((chrom, i, min(i + bin_size, length), bin_label))
+            end = i + bin_size if i + bin_size < length else length + 1
+            bins.append((chrom, i, end, bin_label))
             bin_labels.append(bin_label)
             counter+=1
         counter = 0
 
     vector_out = {}
     for chrom, start, end, label in bins: 
-        svec = (variant_df[seq_col] == chrom) & (variant_df[pos_col] <= end) & (variant_df[pos_col] >= start)
+        svec = (variant_df[seq_col] == chrom) & (variant_df[pos_col] < end) & (variant_df[pos_col] >= start)
         vector_out[label] = len(variant_df[svec])
     
     return vector_out

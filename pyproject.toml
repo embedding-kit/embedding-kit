@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+# setuptools >= 77 is required for the PEP 639 string-form `license` below.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +8,9 @@ name = "embkit"
 version = "0.5"
 description = "Embedding Kit for embedding models"
 readme = "README.md"
-requires-python = ">=3.8"
+# The source uses PEP 604 (`X | None`) annotations, which are evaluated at
+# definition time, so 3.10 is the real floor (and matches the CI pin).
+requires-python = ">=3.10"
 license = "MIT"
 authors = [
     { name = "Kyle Ellrott", email = "ellrott@ohsu.edu" },
@@ -25,7 +28,7 @@ dependencies = [
     "tqdm",
     "biopython",
     "fair-esm",
-    "faiss-cpu",
+    "rbloom",
     "h5py"
 ]
 

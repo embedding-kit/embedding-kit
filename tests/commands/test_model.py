@@ -8,6 +8,7 @@ import json
 
 from click.testing import CliRunner
 import numpy as np
+import pandas as pd
 import torch
 
 from embkit.__main__ import cli_main
@@ -211,9 +212,11 @@ class TestModelCommands(unittest.TestCase):
             )
 
             self.assertEqual(result.exit_code, 0, msg=result.output)
+            # HDF5 input carries its sample names on the reader, so the latent rows
+            # must be labelled rather than written with an empty index column.
             mu_lines = Path("vae_h5.model.latent_mu.tsv").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(mu_lines[0].split("\t"), ["", "mu_0", "mu_1"])
-            self.assertEqual([line.split("\t")[0] for line in mu_lines[1:]], ["0", "1"])
+            self.assertEqual(mu_lines[0].split("\t"), ["sample", "mu_0", "mu_1"])
+            self.assertEqual([line.split("\t")[0] for line in mu_lines[1:]], ["s1", "s2"])
 
     @patch.object(model_cmd, "save")
     @patch.object(model_cmd, "fit_vae")
@@ -306,6 +309,63 @@ class TestModelCommands(unittest.TestCase):
             self.assertEqual(result.exit_code, 0, msg=result.output)
             self.assertTrue(Path("embed.tsv").exists())
 
+    def test_normalize_rejects_unknown_choice(self):
+        # --normalize used to accept any string and silently do nothing
+        with self.runner.isolated_filesystem():
+            with open("rna.tsv", "w", encoding="utf-8") as f:
+                f.write("sample\tG1\tG2\ns1\t1\t2\ns2\t2\t3\n")
+            for args in (["model", "train-vae", "rna.tsv", "--normalize", "zscore"],
+                         ["model", "train-netvae", "rna.tsv", "pathway.sif", "--normalize", "zscore"]):
+                with open("pathway.sif", "w", encoding="utf-8") as f:
+                    f.write("TF1\tcontrols-expression-of\tG1\nTF1\tcontrols-expression-of\tG2\n")
+                result = self.runner.invoke(cli_main, args)
+                self.assertNotEqual(result.exit_code, 0, msg=str(args))
+                self.assertIn("Invalid value", result.output)
+
+    def test_train_vae_save_stats_warns_on_h5(self):
+        # --save-stats used to be silently dropped for HDF5 input
+        with self.runner.isolated_filesystem():
+            writer = H5Writer("matrix.h5", "rna", index=["s1", "s2"], columns=["G1", "G2"])
+            writer.set_irow(0, [1.0, 2.0])
+            writer.set_irow(1, [3.0, 4.0])
+            writer.close()
+            result = self.runner.invoke(
+                cli_main,
+                ["model", "train-vae", "matrix.h5", "--group", "rna", "--epochs", "1",
+                 "--latent", "2", "--encode-layers", "4", "--decode-layers", "4",
+                 "--save-stats", "--out", "vae_h5.model"],
+            )
+            self.assertEqual(result.exit_code, 0, msg=result.output)
+            self.assertIn("--save-stats is not supported for HDF5 input", result.output)
+            self.assertFalse(Path("vae_h5.model.stats.tsv").exists())
+
+    @patch.object(model_cmd, "load")
+    @patch.object(model_cmd, "get_device", return_value=torch.device("cpu"))
+    def test_encode_with_minmax(self, _device, load_mock):
+        class DummyModel:
+            features = ["G1", "G2"]
+
+            def to(self, *_args, **_kwargs):
+                return self
+
+            def encoder(self, x):
+                return (None, None, x[:, :1])
+
+        load_mock.return_value = DummyModel()
+        with self.runner.isolated_filesystem():
+            with open("rna.tsv", "w", encoding="utf-8") as f:
+                f.write("sample\tG1\tG2\ns1\t1\t2\ns2\t3\t4\n")
+            Path("dummy.model").write_text("mock", encoding="utf-8")
+            result = self.runner.invoke(
+                cli_main,
+                ["model", "encode", "rna.tsv", "dummy.model", "--normalize", "minMax", "--out", "embed.tsv"],
+            )
+            self.assertEqual(result.exit_code, 0, msg=result.output)
+            out = pd.read_csv("embed.tsv", sep="\t", index_col=0)
+            # minMax scales the first column to [0, 1]
+            self.assertAlmostEqual(float(out.iloc[0, 0]), 0.0)
+            self.assertAlmostEqual(float(out.iloc[1, 0]), 1.0)
+
     @patch("embkit.factory.core.run_model_verification")
     def test_verify_json_ci_pass(self, verify_mock):
         verify_mock.return_value = {
@@ -314,7 +374,7 @@ class TestModelCommands(unittest.TestCase):
             "issues": [],
             "features_count": 2,
             "feature_names": ["G1", "G2"],
-            "deep_audit": {"latent_dim": 1},
+            "declared_latent_dim": 1,
         }
 
         with self.runner.isolated_filesystem():
@@ -337,7 +397,7 @@ class TestModelCommands(unittest.TestCase):
             "issues": [],
             "features_count": 2,
             "feature_names": ["G1", "G2"],
-            "deep_audit": {"latent_dim": 1},
+            "declared_latent_dim": 1,
         }
 
         with self.runner.isolated_filesystem():
@@ -372,7 +432,7 @@ class TestModelCommands(unittest.TestCase):
             "issues": [],
             "features_count": 2,
             "feature_names": ["G1", "G2"],
-            "deep_audit": {"latent_dim": 3},
+            "declared_latent_dim": 3,
         }
 
         with self.runner.isolated_filesystem():

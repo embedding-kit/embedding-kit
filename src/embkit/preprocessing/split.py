@@ -57,6 +57,9 @@ def split_by_label(labels: Sequence, train_fraction: float = 0.8, val_fraction: 
         >>> capped = split_by_label(labels, train_fraction=0.6, val_fraction=0.2, train_cap=4)
         >>> len(capped["train"]), len(capped["test"])   # 4 per label; the overflow goes to test
         (8, 16)
+        >>> val_capped = split_by_label(labels, train_fraction=0.6, val_fraction=0.2, val_cap=1)
+        >>> len(val_capped["train"]), len(val_capped["val"]), len(val_capped["test"])
+        (18, 2, 10)
     """
     labels = np.asarray(labels)
     for name, cap in (("train_cap", train_cap), ("val_cap", val_cap), ("max_per_label", max_per_label)):
@@ -75,13 +78,14 @@ def split_by_label(labels: Sequence, train_fraction: float = 0.8, val_fraction: 
         idx = np.flatnonzero(labels == label)
         rng.shuffle(idx)
         used = len(idx) if max_per_label is None else min(len(idx), int(max_per_label))
-        ntr = int(used * train_fraction)
-        nva = int(used * val_fraction)
-        if train_cap is not None:
-            ntr = min(ntr, int(train_cap))
-        if val_cap is not None:
-            nva = min(nva, int(val_cap))
+        # region boundaries are taken from the *uncapped* fractions so that a capped
+        # region's overflow falls through to test instead of shifting into val
+        ntr_full = int(used * train_fraction)
+        nva_full = int(used * val_fraction)
+        ntr = ntr_full if train_cap is None else min(ntr_full, int(train_cap))
+        nva = nva_full if val_cap is None else min(nva_full, int(val_cap))
         result["train"].extend(idx[:ntr])
-        result["val"].extend(idx[ntr:ntr + nva])
-        result["test"].extend(idx[ntr + nva:])
+        result["val"].extend(idx[ntr_full:ntr_full + nva])
+        result["test"].extend(idx[ntr:ntr_full])
+        result["test"].extend(idx[ntr_full + nva:])
     return {key: np.asarray(values, dtype=int) for key, values in result.items()}
