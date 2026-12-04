@@ -29,7 +29,7 @@ def normalize(srcs, out, features, col_quantile, quantile_max, precision):
     Reads tab-separated expression/count matrices, optionally subsets them to a
     list of features, concatenates them, and writes a single normalized matrix in
     which each sample's values fall in ``[0, 1]``. This is the preprocessing step
-    that puts the input on a comparable scale before a VAE / NetVAE is trained.
+    that puts the input on a comparable scale before a VAE is trained.
 
     By default each *sample* (row) is divided by its own ``quantile_max``
     quantile; passing ``--col-quantile`` divides each *feature* (column) by its

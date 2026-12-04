@@ -1,6 +1,8 @@
-# NetVAE Example
+# Pathway-Constrained VAE Example
 
-This example shows how to train a pathway-constrained VAE (`NetVAE`) on gene expression data. Instead of learning a fully unconstrained latent space, each latent dimension corresponds to a biological pathway, constraining which input features contribute to each latent node.
+This example shows how to train a pathway-constrained VAE on gene expression data. Instead of learning a fully unconstrained latent space, each latent dimension corresponds to a biological pathway, constraining which input features contribute to each latent node.
+
+The pattern is the standard `VAE` class plus `MaskedLinear` layers: the pathway file decides which connections are allowed, and everything else is forced to zero.
 
 ## Prerequisites
 
@@ -15,45 +17,6 @@ TP53    controls-expression-of   CDKN1A
 MYC     controls-expression-of   CDK4
 MYC     controls-expression-of   E2F1
 BRCA1   controls-expression-of   CCND1
-```
-
----
-
-## CLI usage
-
-The simplest way to train a NetVAE is via the CLI:
-
-```bash
-embkit model train-netvae rna.tsv pathway.sif \
-    --epochs 80 \
-    --normalize expMinMax \
-    --out netvae.model
-```
-
-The command:
-1. Reads and normalizes the expression matrix
-2. Parses the SIF file to extract feature→pathway group membership
-3. Intersects the matrix features with the pathway genes
-4. Builds encoder/decoder layers with `MaskedLinear` (connections not in the pathway are zeroed)
-5. Trains and saves the model
-
-### Optional: verify constraint integrity
-
-After training, you can run an explicit integrity audit:
-
-```bash
-embkit model verify netvae.model --ci
-```
-
-For strict identity checks against expected model shape and features:
-
-```bash
-embkit model verify netvae.model \
-    --strict \
-    --expected-feature-count 15425 \
-    --expected-latent-dim 2061 \
-    --expected-features-file expected_features.txt \
-    --fail-on-unhealthy
 ```
 
 ---
@@ -136,8 +99,6 @@ dec_layers = [
 
 ### 4) Train
 
-This Python API example uses the standard `VAE` class with pathway-constrained masked layers — not the `NetVAE` class. This gives you finer control over layer architecture (multiple depths per group). The `NetVAE` class wraps this pattern and builds the masked stack from `latent_groups` + `group_layer_scale`.
-
 ```python
 from embkit.models.vae.vae import VAE
 from embkit.losses import BCEWithLogitsVAELoss
@@ -171,7 +132,7 @@ from embkit import dataframe_tensor
 import pandas as pd
 import torch
 
-save(vae, "netvae.model")
+save(vae, "pathway_vae.model")
 
 # Encode samples — each dimension corresponds to a pathway group
 vae.eval()
@@ -179,10 +140,35 @@ with torch.no_grad():
     z = vae.encode(dataframe_tensor(df_norm))
 
 embedding_df = pd.DataFrame(z.cpu().numpy(), index=df_norm.index)
-embedding_df.to_csv("netvae_embeddings.tsv", sep="\t")
+embedding_df.to_csv("pathway_vae_embeddings.tsv", sep="\t")
 ```
 
 The embedding has one column per pathway group, making it directly interpretable in downstream analyses.
+
+### 6) Optional: verify constraint integrity
+
+After training, you can run an explicit integrity audit on the saved artifact:
+
+```bash
+# Human-readable summary
+embkit model verify pathway_vae.model
+
+# CI-safe machine output (fails on unhealthy)
+embkit model verify pathway_vae.model --ci
+```
+
+For strict identity checks against expected model shape and features:
+
+```bash
+embkit model verify pathway_vae.model \
+    --strict \
+    --expected-feature-count 15425 \
+    --expected-latent-dim 2061 \
+    --expected-features-file expected_features.txt \
+    --fail-on-unhealthy
+```
+
+The audit reports per-layer mask sparsity and mask leakage, so a model whose masks stopped being enforced is caught rather than silently trusted.
 
 ---
 
@@ -190,5 +176,5 @@ The embedding has one column per pathway group, making it directly interpretable
 
 - The intersection step (`feature_map_intersect`) intersects genes/features (columns) with the pathway file and drops genes that are not present there, subsetting the matrix columns accordingly. Check `isect` before training to see how many genes are retained.
 - `gcounts` controls the number of hidden nodes per group at each depth. More nodes = more expressiveness per group but larger model.
-- The `VAE` built above supports `factory.save` / `factory.load` serialization. The `NetVAE` class (used by the CLI) also supports serialization via `factory.save` / `factory.load`.
+- The `VAE` built above supports `factory.save` / `factory.load` serialization. `factory.save` also clamps masked weights before writing, so a leaked weight cannot survive a save/load round trip.
 - Constraint class naming is canonicalized to `PathwayConstraintInfo`. The legacy alias `PathwayControlConstraint` has been removed.

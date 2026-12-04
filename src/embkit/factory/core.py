@@ -152,7 +152,7 @@ def run_model_verification(model_path, device=None):
         report["feature_names"] = list(model.features)
         report.setdefault("features_count", len(model.features))
     # Latent width is declared on the model, or on the encoder for models that
-    # build their encoder from a constraint (e.g. NetVAE) and set no attribute.
+    # build their encoder from a constraint and set no attribute of their own.
     declared_latent_dim = getattr(model, "latent_dim", None)
     if declared_latent_dim is None:
         declared_latent_dim = getattr(getattr(model, "encoder", None), "latent_dim", None)
