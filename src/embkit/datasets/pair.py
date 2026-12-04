@@ -2,23 +2,23 @@
 Pairwise co-occurrence datasets.
 
 Builds a probabilistic, lazy dataset over a *population* of source datasets
-(each of which is an indexable sequence of rows). Two "items" (identified by a
-user-supplied ``key_func`` callable) are considered **co-occurring** when
-both items' keys are present in the same source dataset. The
+(each of which is an indexable sequence of rows). Two rows are considered
+**co-occurring** when both are members of the same source dataset. The
 :class:`PairwiseDataset` exposes a fixed-size sample of such pairs, with the
-co-occurrence percentage computed lazily on first access and cached.
+co-occurrence value computed lazily on first access and cached.
 
-Membership is tested with a per-dataset Bloom filter over row *keys*
-(:class:`~embkit.datasets.bloom.DatasetKeyBloom`). This replaces the earlier
-design that materialised a Bloom filter over *every unordered pair of rows*,
-whose O(L^2) build time made construction unusable for large sources.
+Membership is whatever the *source* dataset says it is: ``PairwiseDataset``
+builds no indexes of its own and simply uses ``row in source``. Sources are
+normally :class:`~embkit.datasets.bloom.DatasetKeyBloom` instances, which
+answer membership from a Bloom filter over row keys and so make the test O(1)
+with no I/O. Any source exposing ``__contains__`` works; a source that only
+implements the legacy sequence protocol falls back to a linear scan.
 
 Public classes:
-- :class:`PairwiseDataset` — PyTorch ``Dataset`` of (key_a, key_b, pct) samples.
+- :class:`PairwiseDataset` — PyTorch ``Dataset`` of (row_a, row_b, value) samples.
 """
 
-import os
-from typing import Any, Callable, List, Optional, Sequence, Tuple
+from typing import Any, List, Tuple
 
 import numpy as np
 import torch
@@ -31,53 +31,51 @@ __all__ = ["PairwiseDataset"]
 
 class PairwiseDataset(Dataset):
     """
-    A PyTorch ``Dataset`` that yields (key_a, key_b, percentage/count) samples,
-    where ``percentage`` is the co-occurrence rate of ``key_a`` and ``key_b``
-    across a population of source datasets, and count is the raw co-occurrence count.
+    A PyTorch ``Dataset`` that yields (row_a, row_b, value) samples, where
+    ``value`` quantifies how often ``row_a`` and ``row_b`` co-occur across a
+    population of source datasets — a rate (``denominator`` ``"any"`` or
+    ``"total"``) or a raw count (``"count"``).
 
     The dataset is built from:
       * a list of source datasets (each an indexable sequence of rows, e.g. a
-        ``LargeCsvReader``);
-      * a user-supplied ``key_func`` callable that maps a row to its key
-        (e.g. ``lambda row: row['id']``);
+        ``LargeCsvReader`` wrapped in a
+        :class:`~embkit.datasets.bloom.DatasetKeyBloom`);
       * a requested number of pair slots ``n_pairs``.
 
-    Construction is O(sum(len(d) for d in datasets)) for the per-dataset key
-    Bloom pre-indexing, plus O(n_pairs) for the pair plan. Frequency
-    computation is lazy: ``__getitem__(i)`` computes the percentage on first
-    access and caches it.
+    Construction is O(1): nothing is pre-indexed here, so the cost of building
+    membership filters belongs to the sources you pass in. Frequency
+    computation is lazy: ``__getitem__(i)`` computes the value on first access
+    and caches it.
 
-    Key convention: ``key_func`` is a **key extractor** ``(row) -> key``.
-    Slots are drawn as rows, but ``__getitem__`` returns the extracted *keys*,
-    so downstream consumers always see keys rather than raw rows.
+    Row convention: rows are passed through untouched. ``__getitem__`` returns
+    the rows drawn from the source, and membership is tested with those same
+    rows, so whatever a source's ``__contains__`` expects is exactly what you
+    get back. With :class:`~embkit.datasets.bloom.DatasetKeyBloom` that means
+    the source reduces a row to its key internally, and the returned rows are
+    the source's own rows.
 
     Args:
         datasets: A non-empty list of source datasets. Each must support
-            ``len()`` and ``__getitem__``. A source that already exposes a
-            ``has(key)`` method is reused as its own membership filter.
+            ``len()`` and ``__getitem__``. A source that implements
+            ``__contains__`` (e.g. :class:`DatasetKeyBloom`) is queried
+            directly; any other source is scanned via the sequence protocol.
         n_pairs: Number of pair slots to expose (this is ``len(self)``).
-        key_func: A callable ``(row) -> key`` mapping a row to the key
-            used for pairing. Defaults to the identity (rows treated as
-            their own keys).
         seed: Base RNG seed for the pair plan. Defaults to 0.
-        denominator: ``"any"`` (default) or ``"total"``.
-            * ``"any"``: percentage = D_both / D_either (co-occurrence
-              conditional on at least one key being present).
-            * ``"total"``: percentage = D_both / N (raw corpus frequency).
-        bloom_error_rate: Target false-positive rate for the per-dataset key
-            Bloom filters (default 0.01). Bloom false positives inflate the
-            co-occurrence counts, so lower it for large populations.
+        denominator: ``"any"`` (default), ``"total"``, or ``"count"``.
+            * ``"any"``: value = D_both / D_either (co-occurrence
+              conditional on at least one row being present).
+            * ``"total"``: value = D_both / N (raw corpus frequency).
+            * ``"count"``: value = D_both (the number of source datasets
+              containing both rows).
 
     Note:
-        Bloom filters are sized from ``len(dataset)``. Sources whose
-        ``__len__`` overstates the number of distinct keys (many duplicates)
-        get a larger filter than needed but stay accurate.
+        Bloom-backed sources are sized by their caller, so pass a
+        ``bloom_capacity`` large enough for the distinct keys in each source;
+        an undersized Bloom inflates every value.
     """
     def __init__(self, datasets: List[DatasetKeyBloom], n_pairs: int,
-                 key_func: Optional[Callable[[Any], Any]] = None,
                  seed: int = 0,
-                 denominator: str = "any",
-                 bloom_error_rate: float = 0.01):
+                 denominator: str = "any"):
         # 1. Validate inputs.
         if not isinstance(datasets, (list, tuple)) or len(datasets) == 0:
             raise ValueError(
@@ -100,12 +98,10 @@ class PairwiseDataset(Dataset):
                 )
         self.datasets = list(datasets)
         self.n_pairs = n_pairs
-        self._key_func = key_func if key_func is not None else (lambda x: x)
         self.seed = seed
         self.denominator = denominator
-        self._bloom_error_rate = bloom_error_rate
 
-        # 3. Deterministic pair plan.
+        # 2. Deterministic pair plan.
         self._pair_plan = self._build_pair_plan()
         self._pair_cache = {}
 
@@ -176,14 +172,14 @@ class PairwiseDataset(Dataset):
         if self.denominator == "total":
             return D_both / N if N > 0 else 0.0
         if self.denominator == "count":
-            return D_both
+            return float(D_both)
         return D_both / D_either if D_either > 0 else 0.0
 
     def __len__(self) -> int:
         return self.n_pairs
 
     def __getitem__(self, idx: int):
-        """Return (key_a, key_b, percentage) for the idx-th pair slot."""
+        """Return (row_a, row_b, value) for the idx-th pair slot."""
         if idx < 0:
             idx += self.n_pairs
         if idx < 0 or idx >= self.n_pairs:

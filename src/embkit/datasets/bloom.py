@@ -25,17 +25,18 @@ class DatasetKeyBloom(Dataset):
     """
     A per-dataset Bloom filter over the *keys* of rows in a source dataset.
 
-    A row is any item in the dataset; the user-provided ``hash_item`` is
+    A row is any item in the dataset; the user-provided ``key`` callable is
     called on each row to extract the key that is then inserted into the
     Bloom filter. This is the "pre-indexing" step: after construction,
-    membership tests for a key are O(1) with no further I/O to the source
-    dataset.
+    membership tests are O(1) with no further I/O to the source dataset.
 
-    Hashing convention:
-      * ``hash_item`` is a **key extractor** ``(row) -> key``. It is applied
-        only at add-time, when iterating the source dataset. At query time,
-        the caller passes the *key* directly (i.e. the value they would get
-        from ``hash_item(row)`` for some row).
+    Key convention:
+      * ``key`` is a **key extractor** ``(row) -> key``. It is applied at
+        add-time, when iterating the source dataset, and again at query time
+        by :meth:`has` / ``in``. Both sides therefore see rows: pass the same
+        kind of object you iterated, and the extractor reduces it to a key.
+        With the default identity extractor a row *is* its own key, so rows
+        and keys are interchangeable.
       * The extracted key is folded to a stable integer via
         :func:`embkit.datasets.bloom.hash_sha256` for the underlying
         ``rbloom.Bloom``, so any hashable key type (str, int, tuple, bytes)
@@ -44,14 +45,14 @@ class DatasetKeyBloom(Dataset):
     Args:
         dataset: An iterable of rows (e.g. a ``LargeCsvReader``). It will be
             fully iterated exactly once at construction.
-        hash_item: A callable ``(row) -> key``. Defaults to the identity
+        key: A callable ``(row) -> key``. Defaults to the identity
             (rows treated as their own keys).
         bloom_capacity: Expected number of distinct keys in the dataset.
             Controls the Bloom filter size.
         bloom_error_rate: Target false-positive rate (default 0.01).
         bloom_file: Optional path to load a pre-existing filter from
             (skips the iteration). Must have been built with the same
-            ``hash_item``.
+            ``key``.
     """
 
     def __init__(self, dataset, key: Optional[Callable[[Any], Any]] = None,
@@ -79,12 +80,16 @@ class DatasetKeyBloom(Dataset):
         self._size = self._bloom.size_in_bits
         self._dataset = dataset
 
-    def has(self, key: Any) -> bool:
-        """True (possibly with a small false-positive rate) if the key was added."""
-        return self._key_func(key) in self._bloom
+    def has(self, row: Any) -> bool:
+        """True (possibly with a small false-positive rate) if the row's key was added.
 
-    def __contains__(self, key: Any) -> bool:
-        return self.has(key)
+        ``key`` is applied to ``row`` first, so pass the same kind of object
+        you iterated over at construction time.
+        """
+        return self._key_func(row) in self._bloom
+
+    def __contains__(self, row: Any) -> bool:
+        return self.has(row)
 
     def save(self, bloom_file: str) -> None:
         self._bloom.save(bloom_file)
@@ -93,7 +98,7 @@ class DatasetKeyBloom(Dataset):
         return self._size
 
     def __len__(self) -> int:
-        """Number of bits in the underlying Bloom filter (not items)."""
+        """Number of rows in the wrapped source dataset."""
         return len(self._dataset)
 
     def __getitem__(self, idx: int):
