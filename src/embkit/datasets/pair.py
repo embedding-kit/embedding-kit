@@ -2,247 +2,80 @@
 Pairwise co-occurrence datasets.
 
 Builds a probabilistic, lazy dataset over a *population* of source datasets
-(each of which is an iterable of rows). Two "items" (identified by a
-user-supplied ``hash_item`` callable) are considered **co-occurring** when
-both items' keys are present in the same source dataset. The
+(each of which is an indexable sequence of rows). Two rows are considered
+**co-occurring** when both are members of the same source dataset. The
 :class:`PairwiseDataset` exposes a fixed-size sample of such pairs, with the
-co-occurrence percentage computed lazily on first access and cached.
+co-occurrence value computed lazily on first access and cached.
+
+Membership is whatever the *source* dataset says it is: ``PairwiseDataset``
+builds no indexes of its own and simply uses ``row in source``. Sources are
+normally :class:`~embkit.datasets.bloom.DatasetKeyBloom` instances, which
+answer membership from a Bloom filter over row keys and so make the test O(1)
+with no I/O. Any source exposing ``__contains__`` works; a source that only
+implements the legacy sequence protocol falls back to a linear scan.
 
 Public classes:
-- :class:`DatasetKeyBloom` — per-dataset key membership (Bloom filter).
-- :class:`PairBloomFilter` — pairwise membership across all pairs of one dataset.
-- :class:`PairwiseDataset` — PyTorch ``Dataset`` of (item_a, item_b, pct) samples.
+- :class:`PairwiseDataset` — PyTorch ``Dataset`` of (row_a, row_b, value) samples.
 """
 
-from hashlib import sha256
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, List, Tuple
 
+import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-__all__ = ["DatasetKeyBloom", "PairBloomFilter", "PairwiseDataset"]
+from .bloom import DatasetKeyBloom
 
-
-def hash_sha256(obj):
-    """Fold any object into a stable signed 64-bit integer (first 16 bytes
-    of its SHA-256 of ``str(obj)``). Used to give ``rbloom`` an integer
-    hash of user keys of any hashable type."""
-    h = sha256(str(obj).encode()).digest()
-    return int.from_bytes(h[:16], "big", signed=True)
-
-
-def _canonical_pair(a: Any, b: Any) -> Tuple[Any, Any]:
-    """Return a canonical (order-insensitive) pair key from two items.
-
-    Uses ``repr`` comparison as the ordering so it works on any hashable
-    pair (str, int, bytes, …). For non-comparable types it falls back to
-    id-based ordering; the result is still deterministic for a given (a, b).
-    """
-    if a == b:
-        return (a, a)
-    try:
-        return (a, b) if a < b else (b, a)
-    except TypeError:
-        # non-comparable types: fall back to repr ordering
-        ra, rb = repr(a), repr(b)
-        return (a, b) if ra <= rb else (b, a)
-
-
-class DatasetKeyBloom:
-    """
-    A per-dataset Bloom filter over the *keys* of rows in a source dataset.
-
-    A row is any item in the dataset; the user-provided ``hash_item`` is
-    called on each row to extract the key that is then inserted into the
-    Bloom filter. This is the "pre-indexing" step: after construction,
-    membership tests for a key are O(1) with no further I/O to the source
-    dataset.
-
-    Hashing convention:
-      * ``hash_item`` is a **key extractor** ``(row) -> key``. It is applied
-        only at add-time, when iterating the source dataset. At query time,
-        the caller passes the *key* directly (i.e. the value they would get
-        from ``hash_item(row)`` for some row).
-      * The extracted key is folded to a stable integer via
-        :func:`embkit.datasets.pair.hash_sha256` for the underlying
-        ``rbloom.Bloom``, so any hashable key type (str, int, tuple, bytes)
-        works.
-
-    Args:
-        dataset: An iterable of rows (e.g. a ``LargeCsvReader``). It will be
-            fully iterated exactly once at construction.
-        hash_item: A callable ``(row) -> key``. Defaults to the identity
-            (rows treated as their own keys).
-        bloom_capacity: Expected number of distinct keys in the dataset.
-            Controls the Bloom filter size.
-        bloom_error_rate: Target false-positive rate (default 0.01).
-        bloom_file: Optional path to load a pre-existing filter from
-            (skips the iteration). Must have been built with the same
-            ``hash_item``.
-    """
-
-    def __init__(self, dataset, hash_item: Optional[Callable[[Any], Any]] = None,
-                 bloom_capacity: int = 1000, bloom_error_rate: float = 0.01,
-                 bloom_file: Optional[str] = None):
-        from rbloom import Bloom  # local import so module import stays light
-        self._hash_item = hash_item if hash_item is not None else (lambda x: x)
-        # rbloom requires an integer hash; fold user keys through sha256.
-        # Applied to the KEY (not the row) at both add-time and query-time.
-        self._rbloom_hash = hash_sha256
-        if bloom_file is not None:
-            self._bloom = Bloom.load(bloom_file, self._rbloom_hash)
-        else:
-            self._bloom = Bloom(
-                expected_items=bloom_capacity,
-                false_positive_rate=bloom_error_rate,
-                hash_func=self._rbloom_hash,
-            )
-            # Iterate fully so the filter is complete; the dataset may not
-            # be re-iterable, so this single pass is authoritative.
-            # Extract the key from each row and add the key (rbloom hashes
-            # the key via hash_sha256 internally).
-            for row in dataset:
-                self._bloom.add(self._hash_item(row))
-        self._size = self._bloom.size_in_bits
-
-    def has(self, key: Any) -> bool:
-        """True (possibly with a small false-positive rate) if the key was added."""
-        return key in self._bloom
-
-    def __contains__(self, key: Any) -> bool:
-        return self.has(key)
-
-    def save(self, bloom_file: str) -> None:
-        self._bloom.save(bloom_file)
-
-    def size_in_bits(self) -> int:
-        return self._size
-
-    def __len__(self) -> int:
-        """Number of bits in the underlying Bloom filter (not items)."""
-        return self._size
-
-
-class PairBloomFilter:
-    """
-    A single Bloom filter over all unordered (a, b) pairs of *rows* in one
-    source dataset.
-
-    Useful as a negative-example generator: if a pair (a, b) is NOT in the
-    filter (and the false-positive rate is low), then a and b very likely
-    never co-occurred in the source dataset.
-
-    Args:
-        dataset: An iterable of rows. Each pair (row_i, row_j) with i < j
-            contributes one entry to the filter.
-        hash_item: A callable ``(row) -> key`` applied to each row before
-            the pair is formed. Defaults to the identity (rows treated as
-            their own keys). Should match the ``hash_item`` used on the
-            datasets this filter is compared against.
-        bloom_capacity: Upper bound on the number of distinct pairs. For a
-            dataset of length L, the true count is L * (L - 1) // 2.
-        bloom_error_rate: Target false-positive rate (default 0.01).
-        bloom_file: Optional path to load a pre-existing filter.
-    """
-
-    def __init__(self, dataset, hash_item: Optional[Callable[[Any], Any]] = None,
-                 bloom_capacity: Optional[int] = None, bloom_error_rate: float = 0.01,
-                 bloom_file: Optional[str] = None):
-        from rbloom import Bloom
-        self._hash_item = hash_item if hash_item is not None else (lambda x: x)
-        if bloom_file is not None:
-            self._bloom = Bloom.load(bloom_file, self._pair_hash)
-        else:
-            # Default capacity: derive from dataset length if possible.
-            if bloom_capacity is None:
-                try:
-                    n = len(dataset)
-                except TypeError:
-                    n = 1000
-                bloom_capacity = max(1, n * (n - 1) // 2)
-            self._bloom = Bloom(
-                expected_items=bloom_capacity,
-                false_positive_rate=bloom_error_rate,
-                hash_func=self._pair_hash,
-            )
-            # Materialize all rows once (the dataset may not be re-iterable).
-            rows = list(dataset)
-            n = len(rows)
-            for i in range(n):
-                key_i = self._hash_item(rows[i])
-                for j in range(i + 1, n):
-                    key_j = self._hash_item(rows[j])
-                    self._bloom.add(_canonical_pair(key_i, key_j))
-        self._size = self._bloom.size_in_bits
-
-    def _pair_hash(self, pair: Tuple[Any, Any]) -> int:
-        # rbloom calls this with the item we .add()-ed, i.e. the canonical
-        # (a, b) tuple. Keys were already passed through hash_item at add
-        # time; here we fold the tuple into a single int for rbloom.
-        from hashlib import sha256
-        a, b = pair
-        h = sha256(repr(a).encode() + b"\x00" + repr(b).encode()).digest()
-        return int.from_bytes(h[:16], "big", signed=True)
-
-    def has(self, key_a: Any, key_b: Any) -> bool:
-        """True (possibly with a small false-positive rate) if (a, b) was added."""
-        return _canonical_pair(key_a, key_b) in self._bloom
-
-    def __contains__(self, key_a: Any) -> bool:
-        raise TypeError("PairBloomFilter supports (a, b) membership via .has(a, b)")
-
-    def save(self, bloom_file: str) -> None:
-        self._bloom.save(bloom_file)
-
-    def size_in_bits(self) -> int:
-        return self._size
-
-    def __len__(self) -> int:
-        return self._size
+__all__ = ["PairwiseDataset"]
 
 
 class PairwiseDataset(Dataset):
     """
-    A PyTorch ``Dataset`` that yields (item_a, item_b, percentage) samples,
-    where ``percentage`` is the co-occurrence rate of ``item_a`` and
-    ``item_b`` across a population of source datasets.
+    A PyTorch ``Dataset`` that yields (row_a, row_b, value) samples, where
+    ``value`` quantifies how often ``row_a`` and ``row_b`` co-occur across a
+    population of source datasets — a rate (``denominator`` ``"any"`` or
+    ``"total"``) or a raw count (``"count"``).
 
     The dataset is built from:
-      * a list of source datasets (each an iterable of rows, e.g. a
-        ``LargeCsvReader``);
-      * a user-supplied ``hash_item`` callable that maps a row to its key
-        (e.g. ``lambda row: row['id']``);
+      * a list of source datasets (each an indexable sequence of rows, e.g. a
+        ``LargeCsvReader`` wrapped in a
+        :class:`~embkit.datasets.bloom.DatasetKeyBloom`);
       * a requested number of pair slots ``n_pairs``.
 
-    Construction is O(sum(len(d) for d in datasets)) for the per-dataset
-    Bloom pre-indexing, plus O(n_pairs) for the pair plan. Frequency
-    computation is lazy: ``__getitem__(i)`` computes the percentage on
-    first access and caches it.
+    Construction is O(1): nothing is pre-indexed here, so the cost of building
+    membership filters belongs to the sources you pass in. Frequency
+    computation is lazy: ``__getitem__(i)`` computes the value on first access
+    and caches it.
+
+    Row convention: rows are passed through untouched. ``__getitem__`` returns
+    the rows drawn from the source, and membership is tested with those same
+    rows, so whatever a source's ``__contains__`` expects is exactly what you
+    get back. With :class:`~embkit.datasets.bloom.DatasetKeyBloom` that means
+    the source reduces a row to its key internally, and the returned rows are
+    the source's own rows.
 
     Args:
-        datasets: A non-empty list of source datasets.
+        datasets: A non-empty list of source datasets. Each must support
+            ``len()`` and ``__getitem__``. A source that implements
+            ``__contains__`` (e.g. :class:`DatasetKeyBloom`) is queried
+            directly; any other source is scanned via the sequence protocol.
         n_pairs: Number of pair slots to expose (this is ``len(self)``).
-        hash_item: A callable ``(row) -> key`` mapping a row to the key
-            used for pairing. Defaults to the identity (rows treated as
-            their own keys).
         seed: Base RNG seed for the pair plan. Defaults to 0.
-        denominator: ``"any"`` (default) or ``"total"``.
-            * ``"any"``: percentage = D_both / D_either (co-occurrence
-              conditional on at least one key being present).
-            * ``"total"``: percentage = D_both / N (raw corpus frequency).
-        cache_file: Optional path to a pickled cache (plan + computed
-            percentages + denominator mode). Loaded at construction if it
-            exists; written on ``save_cache``.
-        pairwise_bloom: Optional :class:`PairBloomFilter`. When provided,
-            pairs NOT in the filter are treated as negative examples and
-            their percentage is forced to 0.0. (Optional; default off.)
+        denominator: ``"any"`` (default), ``"total"``, or ``"count"``.
+            * ``"any"``: value = D_both / D_either (co-occurrence
+              conditional on at least one row being present).
+            * ``"total"``: value = D_both / N (raw corpus frequency).
+            * ``"count"``: value = D_both (the number of source datasets
+              containing both rows).
+
+    Note:
+        Bloom-backed sources are sized by their caller, so pass a
+        ``bloom_capacity`` large enough for the distinct keys in each source;
+        an undersized Bloom inflates every value.
     """
-    def __init__(self, datasets, n_pairs: int,
-                 hash_item: Optional[Callable[[Any], Any]] = None,
+    def __init__(self, datasets: List[DatasetKeyBloom], n_pairs: int,
                  seed: int = 0,
-                 denominator: str = "any",
-                 cache_file: Optional[str] = None,
-                 pairwise_bloom: Optional["PairBloomFilter"] = None):
+                 denominator: str = "any"):
         # 1. Validate inputs.
         if not isinstance(datasets, (list, tuple)) or len(datasets) == 0:
             raise ValueError(
@@ -252,9 +85,9 @@ class PairwiseDataset(Dataset):
             raise ValueError(
                 "PairwiseDataset requires a positive integer n_pairs."
             )
-        if denominator not in ("any", "total"):
+        if denominator not in ("any", "total", "count"):
             raise ValueError(
-                "denominator must be 'any' or 'total', got %r." % (denominator,)
+                "denominator must be 'any', 'total', or 'count', got %r." % (denominator,)
             )
         for d in datasets:
             try:
@@ -263,36 +96,14 @@ class PairwiseDataset(Dataset):
                 raise ValueError(
                     "Every source dataset must support len() and __getitem__."
                 )
-
         self.datasets = list(datasets)
         self.n_pairs = n_pairs
-        self._hash_item = hash_item if hash_item is not None else (lambda x: x)
         self.seed = seed
         self.denominator = denominator
-        self._pair_bloom = pairwise_bloom
 
-        # 2. Per-dataset key pre-indexing (Bloom over row keys). Datasets
-        #    that already expose .has() (e.g. a DatasetKeyBloom) are reused.
-        key_blooms = []
-        for d in self.datasets:
-            if callable(getattr(d, "has", None)):
-                key_blooms.append(d)
-            else:
-                key_blooms.append(DatasetKeyBloom(d, hash_item=self._hash_item))
-        self._key_blooms = key_blooms
-
-        # 3. Deterministic pair plan.
+        # 2. Deterministic pair plan.
         self._pair_plan = self._build_pair_plan()
         self._pair_cache = {}
-
-        # 4. Optional pickle cache.
-        if cache_file is not None:
-            import os
-            self._cache_file = cache_file
-            if os.path.exists(cache_file):
-                self.load_cache(cache_file)
-        else:
-            self._cache_file = None
 
     def _build_pair_plan(self) -> List[Tuple[int, int, int]]:
         """Build a deterministic, seeded list of (ds_idx, row_a, row_b) slots.
@@ -301,7 +112,6 @@ class PairwiseDataset(Dataset):
         distinct random row indices from that dataset. The resulting plan is
         reproducible from (seed, dataset lengths) alone.
         """
-        import numpy as np
         lengths = [len(d) for d in self.datasets]
         if any(l < 2 for l in lengths):
             # Need at least 2 rows per dataset to form a pair.
@@ -339,33 +149,37 @@ class PairwiseDataset(Dataset):
             plan.append((ds_idx, row_a, row_b))
         return plan
 
-    def _co_occurrence_pct(self, key_a: Any, key_b: Any) -> float:
-        """Compute the co-occurrence percentage for (key_a, key_b).
+    def _co_occurrence_value(self, data_a: Any, data_b: Any) -> float:
+        """Compute the co-occurrence value for (data_a, data_b).
 
         denominator == "any":
-            pct = D_both / D_either   (0.0 if D_either == 0)
+            value = D_both / D_either   (0.0 if D_either == 0)
         denominator == "total":
-            pct = D_both / N
+            value = D_both / N
+        denominator == "count":
+            value = D_both
         """
         D_both = 0
         D_either = 0
-        for bloom in self._key_blooms:
-            a = bloom.has(key_a)
-            b = bloom.has(key_b)
+        for d in self.datasets:
+            a = data_a in d
+            b = data_b in d
             if a and b:
                 D_both += 1
             if a or b:
                 D_either += 1
-        N = len(self._key_blooms)
+        N = len(self.datasets)
         if self.denominator == "total":
             return D_both / N if N > 0 else 0.0
+        if self.denominator == "count":
+            return float(D_both)
         return D_both / D_either if D_either > 0 else 0.0
 
     def __len__(self) -> int:
         return self.n_pairs
 
     def __getitem__(self, idx: int):
-        """Return (item_a, item_b, percentage) for the idx-th pair slot."""
+        """Return (row_a, row_b, value) for the idx-th pair slot."""
         if idx < 0:
             idx += self.n_pairs
         if idx < 0 or idx >= self.n_pairs:
@@ -374,57 +188,8 @@ class PairwiseDataset(Dataset):
             return self._pair_cache[idx]
         ds_idx, row_a, row_b = self._pair_plan[idx]
         ds = self.datasets[ds_idx]
-        item_a = ds[row_a]
-        item_b = ds[row_b]
-        key_a = self._hash_item(item_a)
-        key_b = self._hash_item(item_b)
-        if self._pair_bloom is not None and not self._pair_bloom.has(key_a, key_b):
-            # Negative example: pair not in the source dataset's pair filter.
-            result = (key_a, key_b, 0.0)
-        else:
-            pct = self._co_occurrence_pct(key_a, key_b)
-            result = (key_a, key_b, pct)
+        data_a = ds[row_a]
+        data_b = ds[row_b]
+        result = (data_a, data_b, self._co_occurrence_value(data_a, data_b))
         self._pair_cache[idx] = result
         return result
-
-    def is_negative(self, idx: int) -> bool:
-        """True if this slot is a negative example (pair not in pairwise_bloom)."""
-        if self._pair_bloom is None:
-            return False
-        ds_idx, row_a, row_b = self._pair_plan[idx]
-        ds = self.datasets[ds_idx]
-        key_a = self._hash_item(ds[row_a])
-        key_b = self._hash_item(ds[row_b])
-        return not self._pair_bloom.has(key_a, key_b)
-
-    def save_cache(self, file: str) -> None:
-        import pickle
-        payload = {
-            "version": 1,
-            "denominator": self.denominator,
-            "seed": self.seed,
-            "n_pairs": self.n_pairs,
-            "plan": self._pair_plan,
-            "cache": self._pair_cache,
-        }
-        with open(file, "wb") as f:
-            pickle.dump(payload, f)
-
-    def load_cache(self, file: str) -> None:
-        import pickle
-        with open(file, "rb") as f:
-            payload = pickle.load(f)
-        if payload.get("denominator") != self.denominator:
-            raise ValueError(
-                f"Cache denominator={payload.get('denominator')!r} does not match "
-                f"current instance denominator={self.denominator!r}. "
-                "Rebuild the dataset with the matching denominator."
-            )
-        if payload.get("n_pairs") != self.n_pairs:
-            raise ValueError(
-                f"Cache n_pairs={payload.get('n_pairs')} does not match "
-                f"current instance n_pairs={self.n_pairs}. "
-                "Rebuild the dataset with the matching n_pairs."
-            )
-        self._pair_plan = payload["plan"]
-        self._pair_cache = payload["cache"]
