@@ -11,7 +11,7 @@ Raw data
 Normalization (ExpMinMaxScaler, quantile_max_norm)
    │
    ▼
-VAE training (VAE / RNAVAE / NetVAE)
+VAE training (VAE)
    │   ├─ Encoder:  features → hidden layers → μ, σ
    │   └─ Decoder:  z → hidden layers → reconstruction
    │
@@ -24,7 +24,7 @@ Latent embeddings
 
 ## Features
 
-- **VAE models** — `VAE` for general tabular data, `RNAVAE` for RNA-seq with biology-specific architecture choices, `NetVAE` for pathway-constrained embeddings
+- **VAE models** — `VAE` for general tabular data, with optional pathway-constrained masked layers so each latent dimension can correspond to a predefined biological group
 - **Modular layer system** — build encoder/decoder stacks with `Layer` and `LayerList`; factory serialization stores architecture + weights in a single file
 - **Beta-KL scheduling** — multi-phase annealing to prevent posterior collapse
 - **Normalization** — log2+1 min-max scaling (`ExpMinMaxScaler`), quantile normalization, zero-masking

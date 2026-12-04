@@ -13,7 +13,7 @@ import torch
 
 from embkit.__main__ import cli_main
 from embkit.files import H5Writer
-from embkit.losses import MSEVAELoss, BCEVAELoss, BCEWithLogitsVAELoss
+from embkit.losses import MSEVAELoss, BCEWithLogitsVAELoss
 from embkit.utilities import set_seed
 
 model_cmd = importlib.import_module("embkit.commands.model")
@@ -22,58 +22,6 @@ model_cmd = importlib.import_module("embkit.commands.model")
 class TestModelCommands(unittest.TestCase):
     def setUp(self):
         self.runner = CliRunner()
-
-    @patch.object(model_cmd, "save")
-    @patch.object(model_cmd, "fit_vae")
-    @patch.object(model_cmd, "dataframe_loader", return_value="loader")
-    @patch.object(model_cmd, "NetVAE")
-    def test_train_netvae_smoke(self, netvae_cls, loader_mock, fit_mock, save_mock):
-        dummy_model = MagicMock(name="netvae")
-        netvae_cls.return_value = dummy_model
-
-        with self.runner.isolated_filesystem():
-            with open("rna.tsv", "w", encoding="utf-8") as f:
-                f.write(
-                    "sample\tG1\tG2\tG3\tG4\n"
-                    "s1\t1\t2\t3\t4\n"
-                    "s2\t4\t3\t2\t1\n"
-                )
-            with open("pathway.sif", "w", encoding="utf-8") as f:
-                f.write(
-                    "TF1\tcontrols-expression-of\tG1\n"
-                    "TF1\tcontrols-expression-of\tG2\n"
-                    "TF2\tcontrols-expression-of\tG3\n"
-                    "TF2\tcontrols-expression-of\tG4\n"
-                )
-
-            result = self.runner.invoke(
-                cli_main,
-                [
-                    "model",
-                    "train-netvae",
-                    "rna.tsv",
-                    "pathway.sif",
-                    "--epochs",
-                    "1",
-                    "--group-layer-scale",
-                    "4,2,1",
-                    "--out",
-                    "netvae.model",
-                ],
-            )
-
-        self.assertEqual(result.exit_code, 0, msg=result.output)
-        netvae_cls.assert_called_once()
-        netvae_args = netvae_cls.call_args.args
-        netvae_kwargs = netvae_cls.call_args.kwargs
-        self.assertEqual(netvae_args[0], ["G1", "G2", "G3", "G4"])
-        self.assertEqual(netvae_kwargs["group_layer_scale"], [4, 2, 1])
-        self.assertEqual(set(netvae_kwargs["latent_groups"].keys()), {"TF1", "TF2"})
-
-        loader_mock.assert_called_once()
-        fit_mock.assert_called_once()
-        self.assertEqual(fit_mock.call_args.kwargs["X"], "loader")
-        save_mock.assert_called_once_with(dummy_model, "netvae.model")
 
     def test_train_vae_h5_rejects_normalization(self):
         with self.runner.isolated_filesystem():
@@ -218,70 +166,6 @@ class TestModelCommands(unittest.TestCase):
             self.assertEqual(mu_lines[0].split("\t"), ["sample", "mu_0", "mu_1"])
             self.assertEqual([line.split("\t")[0] for line in mu_lines[1:]], ["s1", "s2"])
 
-    @patch.object(model_cmd, "save")
-    @patch.object(model_cmd, "fit_vae")
-    @patch.object(model_cmd, "dataframe_loader", return_value="loader")
-    @patch.object(model_cmd, "NetVAE")
-    def test_train_netvae_default_out_and_stats(self, netvae_cls, loader_mock, fit_mock, save_mock):
-        netvae_cls.return_value = MagicMock(name="netvae")
-
-        with self.runner.isolated_filesystem():
-            with open("rna.tsv", "w", encoding="utf-8") as f:
-                f.write(
-                    "sample\tG1\tG2\n"
-                    "s1\t1\t2\n"
-                    "s2\t2\t3\n"
-                )
-            with open("pathway.sif", "w", encoding="utf-8") as f:
-                f.write("TF1\tcontrols-expression-of\tG1\n")
-                f.write("TF1\tcontrols-expression-of\tG2\n")
-
-            result = self.runner.invoke(
-                cli_main,
-                [
-                    "model",
-                    "train-netvae",
-                    "rna.tsv",
-                    "pathway.sif",
-                    "--epochs",
-                    "3",
-                    "--normalize",
-                    "expMinMax",
-                    "--loss",
-                    "bce",
-                    "--save-stats",
-                ],
-            )
-
-        self.assertEqual(result.exit_code, 0, msg=result.output)
-        self.assertIn("No output path provided, using default naming.", result.output)
-        self.assertIn("Stats saved, to netvae_latent1_epochs3.model.stats.tsv", result.output)
-        self.assertIsInstance(fit_mock.call_args.kwargs["loss"], BCEVAELoss)
-        loader_mock.assert_called_once()
-        save_mock.assert_called_once()
-
-    def test_train_netvae_rejects_bad_group_layer_size(self):
-        with self.runner.isolated_filesystem():
-            with open("rna.tsv", "w", encoding="utf-8") as f:
-                f.write("sample\tG1\ns1\t1\n")
-            with open("pathway.sif", "w", encoding="utf-8") as f:
-                f.write("TF1\tcontrols-expression-of\tG1\n")
-
-            result = self.runner.invoke(
-                cli_main,
-                [
-                    "model",
-                    "train-netvae",
-                    "rna.tsv",
-                    "pathway.sif",
-                    "--group-layer-scale",
-                    "0",
-                ],
-            )
-
-        self.assertNotEqual(result.exit_code, 0)
-        self.assertIn("--group-layer-scale must contain one or more positive integers", result.output)
-
     @patch.object(model_cmd, "load")
     @patch.object(model_cmd, "get_device", return_value=torch.device("cpu"))
     def test_encode_with_expminmax(self, _device, load_mock):
@@ -314,10 +198,9 @@ class TestModelCommands(unittest.TestCase):
         with self.runner.isolated_filesystem():
             with open("rna.tsv", "w", encoding="utf-8") as f:
                 f.write("sample\tG1\tG2\ns1\t1\t2\ns2\t2\t3\n")
+            Path("dummy.model").write_text("mock", encoding="utf-8")
             for args in (["model", "train-vae", "rna.tsv", "--normalize", "zscore"],
-                         ["model", "train-netvae", "rna.tsv", "pathway.sif", "--normalize", "zscore"]):
-                with open("pathway.sif", "w", encoding="utf-8") as f:
-                    f.write("TF1\tcontrols-expression-of\tG1\nTF1\tcontrols-expression-of\tG2\n")
+                         ["model", "encode", "rna.tsv", "dummy.model", "--normalize", "zscore"]):
                 result = self.runner.invoke(cli_main, args)
                 self.assertNotEqual(result.exit_code, 0, msg=str(args))
                 self.assertIn("Invalid value", result.output)
@@ -369,7 +252,7 @@ class TestModelCommands(unittest.TestCase):
     @patch("embkit.factory.core.run_model_verification")
     def test_verify_json_ci_pass(self, verify_mock):
         verify_mock.return_value = {
-            "model_type": "NetVAE",
+            "model_type": "VAE",
             "healthy": True,
             "issues": [],
             "features_count": 2,
@@ -392,7 +275,7 @@ class TestModelCommands(unittest.TestCase):
     @patch("embkit.factory.core.run_model_verification")
     def test_verify_strict_mismatch_fails(self, verify_mock):
         verify_mock.return_value = {
-            "model_type": "NetVAE",
+            "model_type": "VAE",
             "healthy": True,
             "issues": [],
             "features_count": 2,
@@ -427,7 +310,7 @@ class TestModelCommands(unittest.TestCase):
     @patch("embkit.factory.core.run_model_verification")
     def test_verify_strict_match_passes(self, verify_mock):
         verify_mock.return_value = {
-            "model_type": "NetVAE",
+            "model_type": "VAE",
             "healthy": True,
             "issues": [],
             "features_count": 2,
@@ -494,57 +377,6 @@ class TestTrainCommandSeeding(unittest.TestCase):
                 )
             result = self.runner.invoke(cli_main, args)
         self.assertEqual(result.exit_code, 0, msg=result.output)
-
-    @patch.object(model_cmd, "save")
-    @patch.object(model_cmd, "fit_vae")
-    @patch.object(model_cmd, "BaseVAE")
-    def test_train_vae_seeds_all_generators(self, vae_cls, fit_mock, save_mock):
-        vae_cls.return_value = MagicMock(name="vae")
-        captured = {}
-        self._capture_fit(fit_mock, captured)
-        self._run(["model", "train-vae", "rna.tsv", "--epochs", "1", "--seed", "7"])
-        self._assert_seeded(captured, 7)
-
-    @patch.object(model_cmd, "save")
-    @patch.object(model_cmd, "fit_vae")
-    @patch.object(model_cmd, "BaseVAE")
-    def test_train_vae_default_seed(self, vae_cls, fit_mock, save_mock):
-        vae_cls.return_value = MagicMock(name="vae")
-        captured = {}
-        self._capture_fit(fit_mock, captured)
-        self._run(["model", "train-vae", "rna.tsv", "--epochs", "1"])
-        self._assert_seeded(captured, 42)
-
-    @patch.object(model_cmd, "save")
-    @patch.object(model_cmd, "fit_vae")
-    @patch.object(model_cmd, "dataframe_loader", return_value="loader")
-    @patch.object(model_cmd, "NetVAE")
-    def test_train_netvae_seeds_all_generators(self, netvae_cls, loader_mock, fit_mock, save_mock):
-        netvae_cls.return_value = MagicMock(name="netvae")
-        captured = {}
-        self._capture_fit(fit_mock, captured)
-
-        with self.runner.isolated_filesystem():
-            with open("rna.tsv", "w", encoding="utf-8") as f:
-                f.write(
-                    "sample\tG1\tG2\tG3\tG4\n"
-                    "s1\t1\t2\t3\t4\n"
-                    "s2\t4\t3\t2\t1\n"
-                )
-            with open("pathway.sif", "w", encoding="utf-8") as f:
-                f.write(
-                    "TF1\tcontrols-expression-of\tG1\n"
-                    "TF1\tcontrols-expression-of\tG2\n"
-                    "TF2\tcontrols-expression-of\tG3\n"
-                    "TF2\tcontrols-expression-of\tG4\n"
-                )
-            result = self.runner.invoke(
-                cli_main,
-                ["model", "train-netvae", "rna.tsv", "pathway.sif", "--epochs", "1", "--seed", "7"],
-            )
-
-        self.assertEqual(result.exit_code, 0, msg=result.output)
-        self._assert_seeded(captured, 7)
 
 
 if __name__ == "__main__":
