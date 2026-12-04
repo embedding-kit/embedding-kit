@@ -54,11 +54,11 @@ class DatasetKeyBloom(Dataset):
             ``hash_item``.
     """
 
-    def __init__(self, dataset, hash_item: Optional[Callable[[Any], Any]] = None,
+    def __init__(self, dataset, key: Optional[Callable[[Any], Any]] = None,
                  bloom_capacity: int = 1000, bloom_error_rate: float = 0.01,
                  bloom_file: Optional[str] = None):
         from rbloom import Bloom  # local import so module import stays light
-        self._hash_item = hash_item if hash_item is not None else (lambda x: x)
+        self._key_func = key if key is not None else (lambda x: x)
         # rbloom requires an integer hash; fold user keys through sha256.
         # Applied to the KEY (not the row) at both add-time and query-time.
         self._rbloom_hash = hash_sha256
@@ -75,13 +75,13 @@ class DatasetKeyBloom(Dataset):
             # Extract the key from each row and add the key (rbloom hashes
             # the key via hash_sha256 internally).
             for row in dataset:
-                self._bloom.add(self._hash_item(row))
+                self._bloom.add(self._key_func(row))
         self._size = self._bloom.size_in_bits
         self._dataset = dataset
 
     def has(self, key: Any) -> bool:
         """True (possibly with a small false-positive rate) if the key was added."""
-        return key in self._bloom
+        return self._key_func(key) in self._bloom
 
     def __contains__(self, key: Any) -> bool:
         return self.has(key)

@@ -3,7 +3,7 @@ Pairwise co-occurrence datasets.
 
 Builds a probabilistic, lazy dataset over a *population* of source datasets
 (each of which is an indexable sequence of rows). Two "items" (identified by a
-user-supplied ``hash_item`` callable) are considered **co-occurring** when
+user-supplied ``key_func`` callable) are considered **co-occurring** when
 both items' keys are present in the same source dataset. The
 :class:`PairwiseDataset` exposes a fixed-size sample of such pairs, with the
 co-occurrence percentage computed lazily on first access and cached.
@@ -31,14 +31,14 @@ __all__ = ["PairwiseDataset"]
 
 class PairwiseDataset(Dataset):
     """
-    A PyTorch ``Dataset`` that yields (key_a, key_b, percentage) samples,
+    A PyTorch ``Dataset`` that yields (key_a, key_b, percentage/count) samples,
     where ``percentage`` is the co-occurrence rate of ``key_a`` and ``key_b``
-    across a population of source datasets.
+    across a population of source datasets, and count is the raw co-occurrence count.
 
     The dataset is built from:
       * a list of source datasets (each an indexable sequence of rows, e.g. a
         ``LargeCsvReader``);
-      * a user-supplied ``hash_item`` callable that maps a row to its key
+      * a user-supplied ``key_func`` callable that maps a row to its key
         (e.g. ``lambda row: row['id']``);
       * a requested number of pair slots ``n_pairs``.
 
@@ -47,7 +47,7 @@ class PairwiseDataset(Dataset):
     computation is lazy: ``__getitem__(i)`` computes the percentage on first
     access and caches it.
 
-    Hashing convention: ``hash_item`` is a **key extractor** ``(row) -> key``.
+    Key convention: ``key_func`` is a **key extractor** ``(row) -> key``.
     Slots are drawn as rows, but ``__getitem__`` returns the extracted *keys*,
     so downstream consumers always see keys rather than raw rows.
 
@@ -56,7 +56,7 @@ class PairwiseDataset(Dataset):
             ``len()`` and ``__getitem__``. A source that already exposes a
             ``has(key)`` method is reused as its own membership filter.
         n_pairs: Number of pair slots to expose (this is ``len(self)``).
-        hash_item: A callable ``(row) -> key`` mapping a row to the key
+        key_func: A callable ``(row) -> key`` mapping a row to the key
             used for pairing. Defaults to the identity (rows treated as
             their own keys).
         seed: Base RNG seed for the pair plan. Defaults to 0.
@@ -67,24 +67,17 @@ class PairwiseDataset(Dataset):
         bloom_error_rate: Target false-positive rate for the per-dataset key
             Bloom filters (default 0.01). Bloom false positives inflate the
             co-occurrence counts, so lower it for large populations.
-        bloom_files: Optional list of Bloom file paths, one per source
-            dataset (``None`` entries are allowed). A path that exists on
-            disk is loaded instead of re-iterating the source; a path that
-            does not exist yet is written after the filter is built, so the
-            expensive first pass over the source happens only once. Must be
-            used with the same ``hash_item`` on every run.
 
     Note:
         Bloom filters are sized from ``len(dataset)``. Sources whose
         ``__len__`` overstates the number of distinct keys (many duplicates)
         get a larger filter than needed but stay accurate.
     """
-    def __init__(self, datasets, n_pairs: int,
-                 hash_item: Optional[Callable[[Any], Any]] = None,
+    def __init__(self, datasets: List[DatasetKeyBloom], n_pairs: int,
+                 key_func: Optional[Callable[[Any], Any]] = None,
                  seed: int = 0,
                  denominator: str = "any",
-                 bloom_error_rate: float = 0.01,
-                 bloom_files: Optional[Sequence[Optional[str]]] = None):
+                 bloom_error_rate: float = 0.01):
         # 1. Validate inputs.
         if not isinstance(datasets, (list, tuple)) or len(datasets) == 0:
             raise ValueError(
@@ -94,9 +87,9 @@ class PairwiseDataset(Dataset):
             raise ValueError(
                 "PairwiseDataset requires a positive integer n_pairs."
             )
-        if denominator not in ("any", "total"):
+        if denominator not in ("any", "total", "count"):
             raise ValueError(
-                "denominator must be 'any' or 'total', got %r." % (denominator,)
+                "denominator must be 'any', 'total', or 'count', got %r." % (denominator,)
             )
         for d in datasets:
             try:
@@ -105,66 +98,16 @@ class PairwiseDataset(Dataset):
                 raise ValueError(
                     "Every source dataset must support len() and __getitem__."
                 )
-        if bloom_files is not None and len(bloom_files) != len(datasets):
-            raise ValueError(
-                f"bloom_files has {len(bloom_files)} entries but there are "
-                f"{len(datasets)} source datasets; pass one path per dataset "
-                "(use None for datasets that should not be cached)."
-            )
-
         self.datasets = list(datasets)
         self.n_pairs = n_pairs
-        self._hash_item = hash_item if hash_item is not None else (lambda x: x)
+        self._key_func = key_func if key_func is not None else (lambda x: x)
         self.seed = seed
         self.denominator = denominator
         self._bloom_error_rate = bloom_error_rate
 
-        # 2. Per-dataset key pre-indexing (Bloom over row keys). Datasets
-        #    that already expose .has() are reused as their own filter.
-        #    Capacity comes from len(dataset) so the configured false-positive
-        #    rate actually holds; an undersized Bloom inflates every pct.
-        key_blooms = []
-        for i, d in enumerate(self.datasets):
-            path = bloom_files[i] if bloom_files is not None else None
-            if callable(getattr(d, "has", None)):
-                # Caller supplies its own membership test; nothing to build.
-                if path is not None:
-                    raise ValueError(
-                        "bloom_files entry %d is ignored because dataset %d "
-                        "already provides has(); remove the entry." % (i, i)
-                    )
-                key_blooms.append(d)
-            else:
-                key_blooms.append(self._build_key_bloom(d, path))
-        self._key_blooms = key_blooms
-
         # 3. Deterministic pair plan.
         self._pair_plan = self._build_pair_plan()
         self._pair_cache = {}
-
-    def _build_key_bloom(self, dataset, bloom_file: Optional[str]) -> DatasetKeyBloom:
-        """Build (or load) the key Bloom for one source dataset.
-
-        When ``bloom_file`` names an existing file it is loaded, skipping the
-        full pass over ``dataset``. Otherwise the filter is built and, if a
-        path was given, persisted so later runs are cheap.
-        """
-        if bloom_file is not None and os.path.exists(bloom_file):
-            return DatasetKeyBloom(
-                dataset,
-                hash_item=self._hash_item,
-                bloom_error_rate=self._bloom_error_rate,
-                bloom_file=bloom_file,
-            )
-        bloom = DatasetKeyBloom(
-            dataset,
-            hash_item=self._hash_item,
-            bloom_capacity=max(1, len(dataset)),
-            bloom_error_rate=self._bloom_error_rate,
-        )
-        if bloom_file is not None:
-            bloom.save(bloom_file)
-        return bloom
 
     def _build_pair_plan(self) -> List[Tuple[int, int, int]]:
         """Build a deterministic, seeded list of (ds_idx, row_a, row_b) slots.
@@ -210,26 +153,30 @@ class PairwiseDataset(Dataset):
             plan.append((ds_idx, row_a, row_b))
         return plan
 
-    def _co_occurrence_pct(self, key_a: Any, key_b: Any) -> float:
-        """Compute the co-occurrence percentage for (key_a, key_b).
+    def _co_occurrence_value(self, data_a: Any, data_b: Any) -> float:
+        """Compute the co-occurrence value for (data_a, data_b).
 
         denominator == "any":
-            pct = D_both / D_either   (0.0 if D_either == 0)
+            value = D_both / D_either   (0.0 if D_either == 0)
         denominator == "total":
-            pct = D_both / N
+            value = D_both / N
+        denominator == "count":
+            value = D_both
         """
         D_both = 0
         D_either = 0
-        for bloom in self._key_blooms:
-            a = bloom.has(key_a)
-            b = bloom.has(key_b)
+        for d in self.datasets:
+            a = data_a in d
+            b = data_b in d
             if a and b:
                 D_both += 1
             if a or b:
                 D_either += 1
-        N = len(self._key_blooms)
+        N = len(self.datasets)
         if self.denominator == "total":
             return D_both / N if N > 0 else 0.0
+        if self.denominator == "count":
+            return D_both
         return D_both / D_either if D_either > 0 else 0.0
 
     def __len__(self) -> int:
@@ -245,8 +192,8 @@ class PairwiseDataset(Dataset):
             return self._pair_cache[idx]
         ds_idx, row_a, row_b = self._pair_plan[idx]
         ds = self.datasets[ds_idx]
-        key_a = self._hash_item(ds[row_a])
-        key_b = self._hash_item(ds[row_b])
-        result = (key_a, key_b, self._co_occurrence_pct(key_a, key_b))
+        data_a = ds[row_a]
+        data_b = ds[row_b]
+        result = (data_a, data_b, self._co_occurrence_value(data_a, data_b))
         self._pair_cache[idx] = result
         return result
