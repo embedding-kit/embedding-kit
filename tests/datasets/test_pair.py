@@ -175,7 +175,9 @@ class TestPairwiseDataset(unittest.TestCase):
     def test_getitem_caches_result(self):
         ds = self._make(n_pairs=5, seed=0)
         first = ds[0]
-        self.assertIn(0, ds._pair_cache)
+        self.assertIn(0, ds._value_cache)
+        # Only the scalar value is memoised; the rows are never retained.
+        self.assertIsInstance(ds._value_cache[0], float)
         self.assertEqual(ds[0], first)
 
     def test_works_with_plain_source_datasets(self):

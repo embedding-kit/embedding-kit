@@ -10,7 +10,9 @@ supports saving and reloading it to disk.
 `PairwiseDataset` samples pairs of rows from a population of such sources and
 reports how often the two rows co-occur, which is how co-occurrence-style training
 sets (e.g. "genes appearing in the same pathway") are built without materialising
-every pair.
+every pair. Only the scalar co-occurrence value is memoised, in a bounded LRU cache
+(`cache_size`); the rows themselves are re-read from the source on every access, so
+memory does not grow with `n_pairs` or with row width.
 
 ## DatasetKeyBloom
 

@@ -5,7 +5,9 @@ Builds a probabilistic, lazy dataset over a *population* of source datasets
 (each of which is an indexable sequence of rows). Two rows are considered
 **co-occurring** when both are members of the same source dataset. The
 :class:`PairwiseDataset` exposes a fixed-size sample of such pairs, with the
-co-occurrence value computed lazily on first access and cached.
+co-occurrence value computed lazily on first access and memoised as a scalar.
+The rows themselves are never retained: each access re-reads them from the
+source through the pair plan.
 
 Membership is whatever the *source* dataset says it is: ``PairwiseDataset``
 builds no indexes of its own and simply uses ``row in source``. Sources are
@@ -18,7 +20,8 @@ Public classes:
 - :class:`PairwiseDataset` — PyTorch ``Dataset`` of (row_a, row_b, value) samples.
 """
 
-from typing import Any, List, Tuple
+from collections import OrderedDict
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -44,8 +47,10 @@ class PairwiseDataset(Dataset):
 
     Construction is O(1): nothing is pre-indexed here, so the cost of building
     membership filters belongs to the sources you pass in. Frequency
-    computation is lazy: ``__getitem__(i)`` computes the value on first access
-    and caches it.
+    computation is lazy: ``__getitem__(i)`` computes the co-occurrence value on
+    first access and memoises the resulting scalar in a bounded LRU cache. Only
+    the scalar is retained — the rows are re-read from the source on every
+    access — so the dataset's own memory does not grow with ``n_pairs``.
 
     Row convention: rows are passed through untouched. ``__getitem__`` returns
     the rows drawn from the source, and membership is tested with those same
@@ -67,15 +72,26 @@ class PairwiseDataset(Dataset):
             * ``"total"``: value = D_both / N (raw corpus frequency).
             * ``"count"``: value = D_both (the number of source datasets
               containing both rows).
+        cache_size: Maximum number of co-occurrence values to memoise
+            (default 65536, roughly 6 MiB of ``int -> float`` entries). The
+            cache is a least-recently-used map from pair slot to the scalar
+            value, so a large ``n_pairs`` cannot make it grow without bound.
+            Pass ``None`` to memoise every slot that has been read, or ``0`` to
+            disable caching and recompute every value on every access.
 
-    Note:
+    Notes:
         Bloom-backed sources are sized by their caller, so pass a
         ``bloom_capacity`` large enough for the distinct keys in each source;
         an undersized Bloom inflates every value.
+
+        Each ``DataLoader`` worker receives its own copy of the dataset and
+        therefore maintains its own value cache; ``cache_size`` bounds the cache
+        per process, not across workers.
     """
     def __init__(self, datasets: List[DatasetKeyBloom], n_pairs: int,
                  seed: int = 0,
-                 denominator: str = "any"):
+                 denominator: str = "any",
+                 cache_size: Optional[int] = 65_536):
         # 1. Validate inputs.
         if not isinstance(datasets, (list, tuple)) or len(datasets) == 0:
             raise ValueError(
@@ -89,6 +105,12 @@ class PairwiseDataset(Dataset):
             raise ValueError(
                 "denominator must be 'any', 'total', or 'count', got %r." % (denominator,)
             )
+        if cache_size is not None and (not isinstance(cache_size, int)
+                                       or isinstance(cache_size, bool)
+                                       or cache_size < 0):
+            raise ValueError(
+                "cache_size must be a non-negative integer or None, got %r." % (cache_size,)
+            )
         for d in datasets:
             try:
                 len(d)
@@ -100,10 +122,13 @@ class PairwiseDataset(Dataset):
         self.n_pairs = n_pairs
         self.seed = seed
         self.denominator = denominator
+        self.cache_size = cache_size
 
         # 2. Deterministic pair plan.
         self._pair_plan = self._build_pair_plan()
-        self._pair_cache = {}
+        # Memoised co-occurrence values only: slot index -> float. Rows are
+        # never stored here, so retention does not scale with row width.
+        self._value_cache: "OrderedDict[int, float]" = OrderedDict()
 
     def _build_pair_plan(self) -> List[Tuple[int, int, int]]:
         """Build a deterministic, seeded list of (ds_idx, row_a, row_b) slots.
@@ -175,21 +200,43 @@ class PairwiseDataset(Dataset):
             return float(D_both)
         return D_both / D_either if D_either > 0 else 0.0
 
+    def _cached_value(self, idx: int, data_a: Any, data_b: Any) -> float:
+        """Return the memoised co-occurrence value for slot ``idx``.
+
+        Only the scalar is stored, so a cache hit never keeps a source row
+        alive. Entries are evicted least-recently-used once ``cache_size`` is
+        exceeded; ``cache_size is None`` disables eviction and ``cache_size == 0``
+        disables caching entirely.
+        """
+        cache = self._value_cache
+        limit = self.cache_size
+        if idx in cache:
+            cache.move_to_end(idx)
+            return cache[idx]
+        value = self._co_occurrence_value(data_a, data_b)
+        if limit is None or limit > 0:
+            cache[idx] = value
+            cache.move_to_end(idx)
+            if limit is not None:
+                while len(cache) > limit:
+                    cache.popitem(last=False)
+        return value
+
     def __len__(self) -> int:
         return self.n_pairs
 
     def __getitem__(self, idx: int):
-        """Return (row_a, row_b, value) for the idx-th pair slot."""
+        """Return (row_a, row_b, value) for the idx-th pair slot.
+
+        The rows are read from the source on every call; only ``value`` is
+        memoised, so repeated access does not pin source rows in memory.
+        """
         if idx < 0:
             idx += self.n_pairs
         if idx < 0 or idx >= self.n_pairs:
             raise IndexError(f"PairwiseDataset index {idx} out of range")
-        if idx in self._pair_cache:
-            return self._pair_cache[idx]
         ds_idx, row_a, row_b = self._pair_plan[idx]
         ds = self.datasets[ds_idx]
         data_a = ds[row_a]
         data_b = ds[row_b]
-        result = (data_a, data_b, self._co_occurrence_value(data_a, data_b))
-        self._pair_cache[idx] = result
-        return result
+        return (data_a, data_b, self._cached_value(idx, data_a, data_b))
