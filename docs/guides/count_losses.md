@@ -159,16 +159,16 @@ def make_vae(df):
     return BaseVAE(features=list(df.columns), latent_dim=16,
                    encoder_layers=[Layer(128, activation="relu")], decoder_layers=[Layer(128, activation="relu")])
 
-rna_vae, adt_vae = make_vae(rna), make_vae(adt)
+rna_model, adt_model = make_vae(rna), make_vae(adt)
 recon = MSEVAELoss(beta=0.5)
-optimizer = torch.optim.Adam(list(rna_vae.parameters()) + list(adt_vae.parameters()), lr=1e-3)
+optimizer = torch.optim.Adam(list(rna_model.parameters()) + list(adt_model.parameters()), lr=1e-3)
 pairs = TensorDataset(torch.tensor(rna.values, dtype=torch.float32), torch.tensor(adt.values, dtype=torch.float32))
 loader = DataLoader(pairs, batch_size=128, shuffle=True, drop_last=True)   # InfoNCE needs >= 2 samples per batch
 
 align_weight = 1.0
 for epoch in range(50):
     for x_rna, x_adt in loader:
-        out_rna, out_adt = rna_vae(x_rna), adt_vae(x_adt)
+        out_rna, out_adt = rna_model(x_rna), adt_model(x_adt)
         loss = (recon(out_rna.recon, x_rna, out_rna.mu, out_rna.logvar).total
                 + recon(out_adt.recon, x_adt, out_adt.mu, out_adt.logvar).total
                 + align_weight * info_nce_loss(out_rna.mu, out_adt.mu, temperature=0.5).mean())

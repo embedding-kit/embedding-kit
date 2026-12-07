@@ -4,10 +4,14 @@ import torch
 import os
 import tempfile
 import numpy as np
-from embkit.models.vae.net_vae import NetVAE
-from embkit.models.vae.rna_vae import RNAVAE
+from embkit.models.vae.vae import VAE
+from embkit.models.vae.encoder import Encoder
+from embkit.models.vae.decoder import Decoder
+from embkit.constraints import PathwayConstraintInfo
+from embkit.factory.layers import Layer, LayerList
 from embkit.models.ffnn import FFNN
 from embkit.factory import save, run_model_verification
+from embkit.modules import MaskedLinear
 
 class TestModelVerification(unittest.TestCase):
     def setUp(self):
@@ -18,30 +22,45 @@ class TestModelVerification(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def test_net_vae_verification_healthy(self):
-        model = NetVAE(features=self.features, latent_groups=self.latent_groups)
-        model.history = {"loss": [10.0, 5.0, 2.0]}
-        path = os.path.join(self.temp_dir.name, "netvae.model")
-        save(model, path)
-        
-        report = run_model_verification(path)
-        self.assertTrue(report["healthy"])
-        self.assertEqual(report["model_type"], "NetVAE")
-        # NetVAE has no ``latent_dim`` attribute; the factory must fall back to
-        # the encoder's declared width so ``model verify --expected-latent-dim`` works.
-        self.assertEqual(report["declared_latent_dim"], len(self.latent_groups))
+    def _masked_vae(self):
+        """A plain VAE whose encoder/decoder projections are pathway-masked."""
+        enc_constraint = PathwayConstraintInfo("features-to-group", self.latent_groups,
+                                               feature_index=self.features,
+                                               group_index=list(self.latent_groups))
+        dec_constraint = PathwayConstraintInfo("group-to-features", self.latent_groups,
+                                               feature_index=self.features,
+                                               group_index=list(self.latent_groups))
+        encoder = Encoder(feature_dim=len(self.features), latent_dim=len(self.latent_groups),
+                          layers=LayerList([Layer(len(self.latent_groups), op="masked_linear",
+                                                  constraint=enc_constraint)]))
+        decoder = Decoder(feature_dim=len(self.features), latent_dim=len(self.latent_groups),
+                          layers=LayerList([Layer(len(self.features), op="masked_linear",
+                                                  activation="none",
+                                                  constraint=dec_constraint)]))
+        return VAE(encoder=encoder, decoder=decoder)
 
-    def test_net_vae_leakage_failure(self):
-        model = NetVAE(features=self.features, latent_groups=self.latent_groups)
+    def test_masked_vae_verification_healthy(self):
+        model = self._masked_vae()
+        path = os.path.join(self.temp_dir.name, "masked_vae.model")
+        save(model, path)
+
+        report = run_model_verification(path)
+        self.assertTrue(report["healthy"], msg=str(report["issues"]))
+        self.assertEqual(report["model_type"], "VAE")
+        self.assertEqual(report["features_count"], len(self.features))
+        self.assertEqual(report["declared_latent_dim"], len(self.latent_groups))
+        # Masked layers are audited for sparsity even after a save/load round trip.
+        self.assertIn("sparsity_audit", report)
+        self.assertTrue(all(layer["is_healthy"] for layer in report["sparsity_audit"]))
+
+    def test_masked_layer_leakage_failure(self):
+        model = self._masked_vae()
         # Poison a weight outside the mask
         with torch.no_grad():
-            module = model.encoder.net[0]
-            mask = module.mask
-            # Find a zero in the mask
-            idx = (mask == 0).nonzero(as_tuple=True)
-            if len(idx[0]) > 0:
-                # Add a significant weight where it should be zero
-                module.linear.weight[idx[0][0], idx[1][0]] = 1.0
+            module = next(m for m in model.encoder.net if hasattr(m, "mask"))
+            idx = (module.mask == 0).nonzero(as_tuple=True)
+            self.assertTrue(len(idx[0]) > 0, "expected a masked-out weight position")
+            module.linear.weight[idx[0][0], idx[1][0]] = 1.0
 
         # In-memory verifier should detect leakage.
         in_memory_report = model.verify_integrity()
@@ -52,8 +71,37 @@ class TestModelVerification(unittest.TestCase):
         path = os.path.join(self.temp_dir.name, "leakage.model")
         save(model, path)
         report = run_model_verification(path)
-        self.assertTrue(report["healthy"])
+        self.assertTrue(report["healthy"], msg=str(report["issues"]))
         self.assertFalse(any("leakage" in i.lower() for i in report["issues"]))
+
+    def test_constructed_masked_layer_verification_is_read_only(self):
+        mask = torch.tensor([[1., 0.], [0., 1.]])
+        layer = MaskedLinear(2, 2, mask=mask)
+        model = VAE(encoder=torch.nn.Sequential(layer))
+        before = layer.linear.weight.detach().clone()
+        report = model.verify_integrity()
+        self.assertTrue(report["healthy"], msg=str(report["issues"]))
+        self.assertTrue(torch.equal(before, layer.linear.weight))
+        with torch.no_grad():
+            layer.linear.weight[0, 1] = 1.
+        before = layer.linear.weight.detach().clone()
+        report = model.verify_integrity()
+        self.assertFalse(report["healthy"])
+        self.assertTrue(any("leakage" in issue.lower() for issue in report["issues"]))
+        self.assertTrue(torch.equal(before, layer.linear.weight))
+
+    def test_nonfinite_mask_verification(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                layer = MaskedLinear(2, 2)
+                model = VAE(encoder=torch.nn.Sequential(layer))
+                layer.mask[0, 0] = value
+                before = layer.linear.weight.detach().clone()
+                report = model.verify_integrity()
+                self.assertFalse(report["healthy"])
+                self.assertTrue(any("non-finite mask" in issue.lower() for issue in report["issues"]))
+                self.assertNotIn("sparsity_audit", report)
+                self.assertTrue(torch.equal(before, layer.linear.weight))
 
     def test_corrupt_nan_verification(self):
         model = FFNN(input_dim=4, output_dim=1)

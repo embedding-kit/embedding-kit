@@ -4,7 +4,6 @@
       members:
         - BaseVAE
         - VAE
-        - NetVAE
         - Encoder
         - Decoder
       show_submodules: false

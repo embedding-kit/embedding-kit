@@ -107,15 +107,14 @@ class BCEWithLogitsVAELoss(VAELoss):
 
 
 class BCEKLWeightedVAELoss(VAELoss):
-    """VAE loss with a separate KL weight multiplier (RNA-VAE variant).
+    """VAE loss with a separate KL weight multiplier.
 
     The effective KL coefficient is ``kl_weight * beta``, allowing fine-grained
     control of the KL term independently of the warmup schedule.
 
     Args:
         beta (float): Initial warmup factor (0.0 → 1.0).
-        kl_weight (float): Fixed scaling factor for the KL term (default 1.0;
-            RNA VAE typically uses 5.0).
+        kl_weight (float): Fixed scaling factor for the KL term (default 1.0).
     """
 
     def __init__(self, beta: float = 1.0, kl_weight: float = 1.0) -> None:
@@ -190,7 +189,6 @@ def _deprecated(fn_name: str) -> None:
         "bce": "BCEVAELoss",
         "bce_with_logits": "BCEWithLogitsVAELoss",
         "bce_kl_weighted": "BCEKLWeightedVAELoss",
-        "net_vae_loss": "VAELoss subclass",
     }
     class_name = class_name_by_fn.get(fn_name, "VAELoss subclass")
     warnings.warn(
@@ -225,18 +223,3 @@ def bce_kl_weighted(recon_x, x, mu, logvar, beta=1.0, kl_weight=1.0) -> Tuple[to
     """Deprecated — use :class:`BCEKLWeightedVAELoss` instead."""
     _deprecated("bce_kl_weighted")
     return BCEKLWeightedVAELoss(beta=beta, kl_weight=kl_weight)(recon_x, x, mu, logvar)
-
-
-def net_vae_loss(model, x: torch.Tensor, beta: float = 1.0) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Deprecated — run the forward pass outside the loss function and call a
-    :class:`VAELoss` subclass directly instead."""
-    _deprecated("net_vae_loss")
-    encoder_out = model.encoder(x)
-    reconstruction = model.decoder(encoder_out.z)
-    recon_min = float(reconstruction.detach().min())
-    recon_max = float(reconstruction.detach().max())
-    if recon_min < 0.0 or recon_max > 1.0:
-        loss_fn = BCEWithLogitsVAELoss(beta=beta)
-    else:
-        loss_fn = BCEVAELoss(beta=beta)
-    return loss_fn(reconstruction, x, encoder_out.mu, encoder_out.logvar)

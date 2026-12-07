@@ -5,7 +5,7 @@ import unittest
 import tempfile
 from pathlib import Path
 
-from embkit.models.vae import VAE, BaseVAE, NetVAE, Encoder, Decoder
+from embkit.models.vae import VAE, BaseVAE, Encoder, Decoder
 from embkit.constraints import PathwayConstraintInfo
 from embkit.constraints.pathway_constraint import PathwayConstraintInfo
 from embkit import factory
@@ -25,24 +25,6 @@ class TestVAESave(unittest.TestCase):
 
         self.assertEqual(type(new_vae.encoder), type(vae.encoder))
         self.assertEqual(type(new_vae.decoder), type(vae.decoder))
-
-    def test_netvae_save_and_load_roundtrip(self):
-        features = ["G1", "G2", "G3"]
-        latent_groups = {
-            "TF1": ["G1", "G3"],
-            "TF2": ["G2"],
-        }
-        model = NetVAE(features=features, latent_groups=latent_groups, group_layer_scale=[2, 1])
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            model_path = Path(temp_dir) / "netvae.pth"
-            factory.save(model, model_path)
-            loaded = factory.load(model_path)
-
-        self.assertIsInstance(loaded, NetVAE)
-        self.assertEqual(loaded.features, features)
-        self.assertEqual(loaded.latent_groups, latent_groups)
-        self.assertEqual(loaded.group_layer_scale, [2, 1])
 
     def test_constraintinfo_from_dict_pathway_dispatch(self):
         pc = PathwayConstraintInfo(
