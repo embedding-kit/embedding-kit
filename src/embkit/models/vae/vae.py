@@ -217,14 +217,21 @@ class VAE(nn.Module):
         matrix, and the mask is only meaningful if the weights outside it stayed
         zero. Any non-zero weight there means a gradient update bypassed the mask,
         so the structural constraint the model was built to enforce is no longer
-        real. Adds a ``sparsity_audit`` entry per masked layer to *report* and
-        marks the report unhealthy when leakage is found.
+        real. Adds a ``sparsity_audit`` entry per valid masked layer to *report*
+        and marks the report unhealthy when leakage or a non-finite mask is found.
         """
         layer_audit = []
         for name, module in self.named_modules():
             weight = getattr(getattr(module, "linear", None), "weight", None)
             mask = getattr(module, "mask", None)
             if weight is None or mask is None or mask.shape != weight.shape:
+                continue
+
+            if not torch.isfinite(mask).all():
+                report["healthy"] = False
+                report["issues"].append(
+                    f"Non-finite mask detected in masked layer: {name or type(module).__name__}"
+                )
                 continue
 
             # Snapshot as-is; the audit must read the parameters, not a clamped copy.

@@ -378,6 +378,26 @@ class TestTrainCommandSeeding(unittest.TestCase):
             result = self.runner.invoke(cli_main, args)
         self.assertEqual(result.exit_code, 0, msg=result.output)
 
+    @patch.object(model_cmd, "save")
+    @patch.object(model_cmd, "fit_vae")
+    @patch.object(model_cmd, "BaseVAE")
+    def test_train_vae_seeds_all_generators(self, vae_cls, fit_mock, save_mock):
+        vae_cls.return_value = MagicMock(name="vae")
+        captured = {}
+        self._capture_fit(fit_mock, captured)
+        self._run(["model", "train-vae", "rna.tsv", "--epochs", "1", "--seed", "7"])
+        self._assert_seeded(captured, 7)
+
+    @patch.object(model_cmd, "save")
+    @patch.object(model_cmd, "fit_vae")
+    @patch.object(model_cmd, "BaseVAE")
+    def test_train_vae_default_seed(self, vae_cls, fit_mock, save_mock):
+        vae_cls.return_value = MagicMock(name="vae")
+        captured = {}
+        self._capture_fit(fit_mock, captured)
+        self._run(["model", "train-vae", "rna.tsv", "--epochs", "1"])
+        self._assert_seeded(captured, 42)
+
 
 if __name__ == "__main__":
     unittest.main()

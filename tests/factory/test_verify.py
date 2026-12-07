@@ -11,6 +11,7 @@ from embkit.constraints import PathwayConstraintInfo
 from embkit.factory.layers import Layer, LayerList
 from embkit.models.ffnn import FFNN
 from embkit.factory import save, run_model_verification
+from embkit.modules import MaskedLinear
 
 class TestModelVerification(unittest.TestCase):
     def setUp(self):
@@ -72,6 +73,35 @@ class TestModelVerification(unittest.TestCase):
         report = run_model_verification(path)
         self.assertTrue(report["healthy"], msg=str(report["issues"]))
         self.assertFalse(any("leakage" in i.lower() for i in report["issues"]))
+
+    def test_constructed_masked_layer_verification_is_read_only(self):
+        mask = torch.tensor([[1., 0.], [0., 1.]])
+        layer = MaskedLinear(2, 2, mask=mask)
+        model = VAE(encoder=torch.nn.Sequential(layer))
+        before = layer.linear.weight.detach().clone()
+        report = model.verify_integrity()
+        self.assertTrue(report["healthy"], msg=str(report["issues"]))
+        self.assertTrue(torch.equal(before, layer.linear.weight))
+        with torch.no_grad():
+            layer.linear.weight[0, 1] = 1.
+        before = layer.linear.weight.detach().clone()
+        report = model.verify_integrity()
+        self.assertFalse(report["healthy"])
+        self.assertTrue(any("leakage" in issue.lower() for issue in report["issues"]))
+        self.assertTrue(torch.equal(before, layer.linear.weight))
+
+    def test_nonfinite_mask_verification(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                layer = MaskedLinear(2, 2)
+                model = VAE(encoder=torch.nn.Sequential(layer))
+                layer.mask[0, 0] = value
+                before = layer.linear.weight.detach().clone()
+                report = model.verify_integrity()
+                self.assertFalse(report["healthy"])
+                self.assertTrue(any("non-finite mask" in issue.lower() for issue in report["issues"]))
+                self.assertNotIn("sparsity_audit", report)
+                self.assertTrue(torch.equal(before, layer.linear.weight))
 
     def test_corrupt_nan_verification(self):
         model = FFNN(input_dim=4, output_dim=1)

@@ -8,6 +8,15 @@ from embkit.factory.mapping import get_activation  # adjust import if needed
 
 
 class TestLayerPrimitives(unittest.TestCase):
+    def test_masked_linear_initializes_masked_weights(self):
+        mask = torch.tensor([[1., 0., 1.], [0., 1., 0.]])
+        torch.manual_seed(7)
+        reference = nn.Linear(3, 2)
+        torch.manual_seed(7)
+        ml = MaskedLinear(3, 2, mask=mask)
+        self.assertTrue(torch.equal(ml.linear.weight, reference.weight * mask))
+        self.assertTrue(torch.equal(ml.linear.bias, reference.bias))
+
     def test_masked_linear_zero_mask_no_bias(self):
         ml = MaskedLinear(4, 3, bias=False, mask=torch.zeros(3, 4))
         x = torch.randn(2, 4)
