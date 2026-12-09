@@ -15,8 +15,8 @@ This module provides two encoders:
 - :class:`Encoder` — the concrete fully-connected encoder used by the standard
   embedding VAE (:class:`~embkit.models.vae.vae.BaseVAE`), built from a
   :class:`~embkit.factory.layers.LayerList` and supporting optional
-  connection constraints (used by
-  :class:`~embkit.models.vae.net_vae.NetVAE`).
+  connection constraints (e.g. pathway masks built from
+  :class:`~embkit.constraints.PathwayConstraintInfo`).
 """
 from typing import Optional, List, Union, NamedTuple
 from torch import nn
@@ -183,8 +183,8 @@ class Encoder(nn.Module):
       equal to ``latent_dim`` (the latent heads are then added on top).
     - If ``layers`` is ``None``/empty, a single linear projection to
       ``latent_dim`` is inserted automatically (optionally masked by a
-      constraint, e.g. for :class:`~embkit.models.vae.net_vae.NetVAE`), with an
-      optional activation and batch-norm, before the latent heads.
+      constraint, e.g. pathway groups), with an optional activation and
+      batch-norm, before the latent heads.
 
     The :meth:`forward` output is an :class:`EncoderOutput` of
     ``(mu, logvar, z)``. During training ``z`` is sampled from the latent
@@ -216,7 +216,7 @@ class Encoder(nn.Module):
             sampling: Whether ``forward`` samples the latent vector during
                 training (True) or returns ``mu`` deterministically (False).
             constraint: Optional connection constraint used to mask the
-                auto-projection (e.g. pathway groups in NetVAE).
+                auto-projection (e.g. pathway groups).
             device, dtype: Device/dtype for module construction.
 
         Raises:

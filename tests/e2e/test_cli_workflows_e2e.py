@@ -106,37 +106,6 @@ class TestCLIWorkflowsE2E(unittest.TestCase):
             self.assertEqual(ok_result.exit_code, 0, msg=ok_result.output)
             self.assertTrue(Path("toy_h5.model").exists())
 
-    def test_train_netvae_no_overlap_fails_loudly_e2e(self):
-        df = pd.DataFrame(
-            [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]],
-            index=["s1", "s2", "s3"],
-            columns=["G1", "G2"],
-        )
-
-        with self.runner.isolated_filesystem():
-            df.to_csv("rna.tsv", sep="\t")
-            with open("pathway.sif", "w", encoding="utf-8") as f:
-                f.write("TF1\tcontrols-expression-of\tX1\n")
-                f.write("TF2\tcontrols-expression-of\tX2\n")
-
-            result = self.runner.invoke(
-                cli_main,
-                [
-                    "model",
-                    "train-netvae",
-                    "rna.tsv",
-                    "pathway.sif",
-                    "--epochs",
-                    "1",
-                    "--out",
-                    "bad.model",
-                ],
-            )
-
-            self.assertNotEqual(result.exit_code, 0)
-            self.assertIsInstance(result.exception, ValueError)
-            self.assertIn("latent_groups cannot be empty", str(result.exception))
-
     def test_align_pair_cli_e2e(self):
         a = pd.DataFrame(
             [[1.0, 2.0, 3.0], [3.0, 2.0, 1.0]],

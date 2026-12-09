@@ -129,48 +129,6 @@ embkit model train-vae data/matrix.h5 --group rna --latent 64 --out rna.model
 
 ---
 
-### model train-netvae
-
-Train a pathway-constrained NetVAE. Requires a gene expression matrix and a pathway file in SIF format.
-
-```bash
-embkit model train-netvae INPUT_PATH PATHWAY_SIF [OPTIONS]
-```
-
-**Arguments**
-
-| Argument | Description |
-|----------|-------------|
-| `INPUT_PATH` | Path to a `.tsv` expression matrix |
-| `PATHWAY_SIF` | Path to a pathway file in SIF (Simple Interaction Format) |
-
-**Options**
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `--epochs`, `-e` | `20` | Number of training epochs |
-| `--normalize`, `-n` | `none` | Pre-normalization: `none`, `expMinMax` |
-| `--learning-rate`, `-r` | `0.0001` | Adam learning rate |
-| `--out`, `-o` | — | Output model file path |
-| `--loss` | `bce-logit` | Loss function: `mse`, `bce`, `bce-logit` |
-| `--min-group-size` | `2` | Minimum group size filter for the pathway feature map (including self if present) |
-| `--group-layer-scale` | `5,2,1` | Comma-separated per-group widths for masked NetVAE layers |
-| `--seed` | `42` | Random seed for Python, NumPy and PyTorch |
-| `--save-stats` | false | Save training statistics |
-
-`NetVAE` takes its per-group widths via the `group_layer_scale` parameter (and serializes it under the `group_layer_scale` key). The `--group-layer-scale` CLI flag maps directly to it.
-
-**Example**
-
-```bash
-embkit model train-netvae data/rna.tsv data/pathway.sif \
-    --epochs 80 \
-    --normalize expMinMax \
-    --out netvae.model
-```
-
----
-
 ### model encode
 
 Encode samples from a matrix into latent space using a saved model.
@@ -190,7 +148,7 @@ embkit model encode INPUT_PATH MODEL_PATH [OPTIONS]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--normalize`, `-n` | `none` | Pre-normalization to apply: `none`, `expMinMax` |
+| `--normalize`, `-n` | `none` | Pre-normalization to apply: `none`, `expMinMax`, `minMax` |
 | `--out`, `-o` | `embedding.tsv` | Output TSV path |
 
 **Example**
@@ -233,13 +191,13 @@ This command is intended as a **sanity audit** (numerical health, mask leakage, 
 
 ```bash
 # Human-readable summary
-embkit model verify netvae.model
+embkit model verify pathway_vae.model
 
 # CI-safe machine output (fails on unhealthy)
-embkit model verify netvae.model --ci
+embkit model verify pathway_vae.model --ci
 
 # Strict shape/feature identity checks
-embkit model verify netvae.model \
+embkit model verify pathway_vae.model \
   --strict \
   --expected-feature-count 15425 \
   --expected-latent-dim 2061 \

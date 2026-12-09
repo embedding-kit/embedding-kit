@@ -219,59 +219,6 @@ class TestDeprecatedFreeFunctions(unittest.TestCase):
             out = _vae_loss_mod.bce_kl_weighted(recon, x, mu, logvar, beta=1.0, kl_weight=1.0)
         self._assert_three_tensors(out)
 
-    def test_net_vae_loss_bce_branch(self):
-        # Reconstruction kept inside [0, 1] -> BCE path.
-        class EncOut:
-            def __init__(self, mu, logvar, z):
-                self.mu, self.logvar, self.z = mu, logvar, z
-
-        class Enc(nn.Module):
-            def forward(self, x):
-                mu = torch.zeros_like(x)
-                logvar = torch.zeros_like(x)
-                z = mu + torch.randn_like(x) * torch.exp(0.5 * logvar)
-                return EncOut(mu, logvar, z)
-
-        class Dec(nn.Module):
-            def forward(self, z):
-                return torch.sigmoid(z)
-
-        class Model:
-            encoder = Enc()
-            decoder = Dec()
-
-        x = (torch.rand(4, 3) > 0.5).float()
-        with self.assertWarns(DeprecationWarning):
-            out = _vae_loss_mod.net_vae_loss(Model(), x, beta=1.0)
-        self._assert_three_tensors(out)
-        self.assertTrue(torch.isfinite(out[0]))
-
-    def test_net_vae_loss_bce_logit_branch(self):
-        # Reconstruction pushed outside [0, 1] -> BCEWithLogits path.
-        class EncOut:
-            def __init__(self, mu, logvar, z):
-                self.mu, self.logvar, self.z = mu, logvar, z
-
-        class Enc(nn.Module):
-            def forward(self, x):
-                return EncOut(torch.zeros_like(x), torch.zeros_like(x),
-                              torch.zeros_like(x))
-
-        class Dec(nn.Module):
-            def forward(self, z):
-                # raw logits, unbounded and pushed beyond [0, 1]
-                return z + 5.0
-
-        class Model:
-            encoder = Enc()
-            decoder = Dec()
-
-        x = (torch.rand(4, 3) > 0.5).float()
-        with self.assertWarns(DeprecationWarning):
-            out = _vae_loss_mod.net_vae_loss(Model(), x, beta=1.0)
-        self._assert_three_tensors(out)
-        self.assertTrue(torch.isfinite(out[0]))
-
 
 if __name__ == '__main__':
     unittest.main()

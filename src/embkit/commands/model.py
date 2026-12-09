@@ -8,17 +8,15 @@ from sklearn.preprocessing import MinMaxScaler
 import torch
 from torch.utils.data import DataLoader
 
-from .. import dataframe_loader, dataframe_tensor, get_device, dataframe_dataset
+from .. import dataframe_tensor, get_device, dataframe_dataset
 from ..files import H5Reader
 from ..factory import save, load
 from ..factory.layers import Layer, LayerList
 from ..optimize import fit_vae
 from ..models.vae.vae import BaseVAE
-from ..models.vae.net_vae import NetVAE
 from ..preprocessing import ExpMinMaxScaler, get_dataset_nonzero_mask
 from ..datasets import DatasetMask
 from ..losses import get_vae_loss
-from ..pathway import extract_sif_interactions, feature_map_intersect, build_feature_map_indices
 from ..utilities.seed import set_seed
 
 model = click.Group(name="model", help="VAE Model commands.")
@@ -135,11 +133,18 @@ def train_vae(input_path: str,
     save(vae, out)
     click.echo(f"Model saved, to {out}")
 
-    if save_stats and df is not None:
-        stats = pd.DataFrame({"mean": df.mean(), "std": df.std(ddof=0)})
-        stats_path = f"{out}.stats.tsv"
-        stats.to_csv(stats_path, sep="\t")
-        click.echo(f"Stats saved, to {stats_path}")
+    if save_stats:
+        if df is None:
+            click.secho(
+                "Warning: --save-stats is not supported for HDF5 input and was skipped. "
+                "Provide TSV input to save feature mean/std stats.",
+                fg="yellow", err=True,
+            )
+        else:
+            stats = pd.DataFrame({"mean": df.mean(), "std": df.std(ddof=0)})
+            stats_path = f"{out}.stats.tsv"
+            stats.to_csv(stats_path, sep="\t")
+            click.echo(f"Stats saved, to {stats_path}")
 
     if save_latent:
         vae.eval() # Makes output deterministic. Otherwise, model in training.
@@ -168,7 +173,20 @@ def train_vae(input_path: str,
         logvar = torch.cat(all_logvar, dim=0)
         std = torch.sqrt(torch.exp(logvar)) # sigma
 
-        index = df.index if df is not None else None
+        if df is not None:
+            index = df.index
+        else:
+            # HDF5 input carries its sample names on the reader; DatasetMask wraps
+            # the reader without proxying attributes, so unwrap it to reach them.
+            source = getattr(dataset, "dataset", dataset)
+            index = getattr(source, "index", None)
+            if index is None:
+                click.secho(
+                    "Warning: input dataset exposes no sample index; latent rows will be unlabeled.",
+                    fg="yellow", err=True,
+                )
+            elif getattr(index, "name", None) is None:
+                index = pd.Index(index, name="sample")
 
         mu_np = mu.to(device="cpu", dtype=torch.float32).detach().numpy()
         std_np = std.to(device="cpu", dtype=torch.float32).detach().numpy()
@@ -184,86 +202,9 @@ def train_vae(input_path: str,
 
 @model.command()
 @click.argument("input_path", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=str))
-@click.argument("pathway_sif", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=str))
-@click.option("--epochs", "-e", type=int, default=20, show_default=True, help="Training epochs.")
-@click.option("--normalize", "-n", type=str, default="none")
-@click.option("--learning-rate", "-r", type=float, default=0.0001)
-@click.option("--out", "-o", type=str, default=None)
-@click.option("--schedule", "-s", type=str, default=None, help="20:0,20:0.1,40:.3,40:.4")
-@click.option("--loss", type=click.Choice(["mse", "bce", "bce-logit"]), default="bce-logit")
-@click.option("--min-group-size", type=int, default=2, show_default=True, help="Minimum group size filter for pathway feature map (including self if present).")
-@click.option("--group-layer-scale", default="5,2,1", show_default=True,
-              help="Comma-separated per-group widths for NetVAE masked layers.")
-@click.option("--seed", default=42, type=int, show_default=True, help="Random seed for Python, NumPy and PyTorch.")
-@click.option("--save-stats", is_flag=True)
-def train_netvae(input_path: str, pathway_sif:str, out:str,
-                epochs: int, normalize: str,
-                learning_rate: float,
-                loss:str,
-                group_layer_scale: str,
-                min_group_size: int,
-                schedule: str,
-                seed: int,
-                save_stats:bool):
-    """Train VAE model from a TSV file."""
-    set_seed(seed)
-    df = pd.read_csv(input_path, sep="\t", index_col=0)
-
-    feature_map = extract_sif_interactions(pathway_sif)
-    feature_map = feature_map_intersect(feature_map, df.columns, min_group_size=min_group_size)
-    feature_idx, group_idx = build_feature_map_indices(feature_map)
-
-    df = df[feature_idx]
-    if normalize == "expMinMax":
-        norm = ExpMinMaxScaler()
-        norm.fit(df)
-        df = pd.DataFrame( norm.transform(df), index=df.index, columns=df.columns)
-
-    beta_schedule = None
-    if schedule is not None:
-        beta_schedule = []
-        for b in schedule.split(","):
-            e, b = b.split(":")
-            beta_schedule.append( (float(b), int(e)) )
-
-    batch_size=256
-    dataloader = dataframe_loader(df, batch_size=batch_size)
-
-    group_count = len(group_idx)
-    feature_count = len(feature_idx)
-
-    click.echo(f"Feature count {feature_count} latent_size: {group_count}")
-
-    gcounts = [int(v.strip()) for v in group_layer_scale.split(",") if v.strip()]
-    if not gcounts or any(v <= 0 for v in gcounts):
-        raise click.BadParameter("--group-layer-scale must contain one or more positive integers.")
-
-    loss_func = get_vae_loss(loss)
-
-    if beta_schedule is None:
-        beta_schedule = [(0.0, epochs)]
-    vae = NetVAE(list(df.columns), latent_groups=feature_map, group_layer_scale=gcounts)
-    fit_vae(vae, X=dataloader, beta_schedule=beta_schedule, lr=learning_rate, loss=loss_func)
-
-    click.echo("Training complete.")
-
-    if out is None:
-        click.echo("No output path provided, using default naming.")
-        out = f"netvae_latent{group_count}_epochs{epochs}.model"
-
-    save(vae, out)
-    click.echo(f"Model saved, to {out}")
-
-    if save_stats:
-        stats = pd.DataFrame({"mean": df.mean(), "std": df.std(ddof=0)})
-        stats_path = f"{out}.stats.tsv"
-        stats.to_csv(stats_path, sep="\t")
-        click.echo(f"Stats saved, to {stats_path}")
-
-@model.command()
-@click.argument("input_path", type=click.Path(exists=True, dir_okay=False, readable=True, path_type=str))
 @click.argument("model_path", type=click.Path(exists=True, dir_okay=True, readable=True, path_type=str))
-@click.option("--normalize", "-n", type=str, default="none")
+@click.option("--normalize", "-n", type=click.Choice(["none", "expMinMax", "minMax"]), default="none",
+              show_default=True, help="Normalization applied to the feature matrix before encoding.")
 @click.option("--out", "-o", type=str, default="embedding.tsv")
 def encode(input_path: str, model_path:str, normalize:str, out:str):
 
@@ -273,6 +214,10 @@ def encode(input_path: str, model_path:str, normalize:str, out:str):
     df = df[m.features]
     if normalize == "expMinMax":
         norm = ExpMinMaxScaler()
+        norm.fit(df)
+        df = pd.DataFrame( norm.transform(df), index=df.index, columns=df.columns)
+    elif normalize == "minMax":
+        norm = MinMaxScaler()
         norm.fit(df)
         df = pd.DataFrame( norm.transform(df), index=df.index, columns=df.columns)
 
@@ -357,12 +302,7 @@ def verify(
                     )
 
             if expected_latent_dim is not None:
-                actual_latent_dim = None
-                deep_audit = report.get("deep_audit")
-                if isinstance(deep_audit, dict):
-                    actual_latent_dim = deep_audit.get("latent_dim")
-                if actual_latent_dim is None:
-                    actual_latent_dim = report.get("declared_latent_dim")
+                actual_latent_dim = report.get("declared_latent_dim")
                 if actual_latent_dim is None:
                     strict_issues.append(
                         "Strict check failed: model report does not expose latent dim."
@@ -413,20 +353,6 @@ def verify(
                     click.echo(f"     Mask Sparsity: {layer['effective_sparsity']:.2%}")
                     click.echo(f"     Raw Sparsity:  {layer['raw_sparsity']:.2%}")
                     click.echo(f"     {leak_str}")
-
-            if "deep_audit" in report:
-                audit = report["deep_audit"]
-                click.echo("\n--- Latent Manifold Audit ---")
-                click.echo(f"  Latent Units: {audit.get('latent_dim', 'unknown')}")
-                click.echo(f"  Dead Units: {audit.get('dead_units', 'unknown')}")
-                if "reconstruction_mse" in audit:
-                    click.echo(f"  Reconstruction MSE: {audit['reconstruction_mse']:.4f}")
-
-            if "rna_diagnostics" in report:
-                diag = report["rna_diagnostics"]
-                click.echo("\n--- RNA Specific Diagnostics ---")
-                click.echo(f"  Non-negative heads: {'PASS' if diag['is_non_negative'] else 'FAIL'}")
-                click.echo(f"  Min mu: {diag['min_mu']:.4f}, Min logvar: {diag['min_logvar']:.4f}")
 
         if fail_on_unhealthy and not report["healthy"]:
             raise click.ClickException("Model integrity check failed.")

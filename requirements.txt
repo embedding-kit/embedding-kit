@@ -11,4 +11,4 @@ seaborn
 scipy
 h5py
 fair-esm
-faiss-cpu
+rbloom

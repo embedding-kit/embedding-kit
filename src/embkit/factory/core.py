@@ -98,7 +98,11 @@ def save(model, path):
     torch.save(state, path)
 
 def load(path, device=None, dtype=None):
-    """Load a serialized model from ``path`` and optionally move its tensors."""
+    """Load a serialized model from ``path`` and optionally move its tensors.
+
+    ``.model`` files are loaded with ``weights_only=False``, so loading one can
+    execute arbitrary code. Only load files from sources you trust.
+    """
     state_dict = torch.load(path, map_location=device, weights_only=False)
     desc = state_dict.pop("__model__", None)
     if desc is None:
@@ -147,7 +151,12 @@ def run_model_verification(model_path, device=None):
     if getattr(model, "features", None) is not None:
         report["feature_names"] = list(model.features)
         report.setdefault("features_count", len(model.features))
-    if getattr(model, "latent_dim", None) is not None:
-        report["declared_latent_dim"] = int(model.latent_dim)
+    # Latent width is declared on the model, or on the encoder for models that
+    # build their encoder from a constraint and set no attribute of their own.
+    declared_latent_dim = getattr(model, "latent_dim", None)
+    if declared_latent_dim is None:
+        declared_latent_dim = getattr(getattr(model, "encoder", None), "latent_dim", None)
+    if declared_latent_dim is not None:
+        report["declared_latent_dim"] = int(declared_latent_dim)
 
     return report

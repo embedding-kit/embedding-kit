@@ -11,7 +11,7 @@ from embkit.optimize import (
     fit,
     fit_vae,
 )
-from embkit.losses import BCEWithLogitsVAELoss
+from embkit.losses import BCEWithLogitsVAELoss, mse
 from embkit.models.vae import VAE, BaseVAE
 from embkit.models.vae.vae import VAEOutput
 
@@ -78,6 +78,19 @@ class TestOptimizeHelpers(unittest.TestCase):
         bad_df = pd.DataFrame([[0.1, 0.2]], columns=["X1", "X2"])
         with self.assertRaises(ValueError):
             fit_vae(vae, bad_df, epochs=1, loss=BCEWithLogitsVAELoss(), progress=False)
+
+    def test_fit_vae_passes_beta_to_function_losses(self):
+        seen = []
+
+        def loss(recon, x, mu, logvar, beta=1.0):
+            seen.append(beta)
+            return mse(recon, x, mu, logvar, beta=beta)
+
+        vae = BaseVAE(features=["G1", "G2"], latent_dim=1)
+        df = pd.DataFrame([[0.1, 0.2], [0.2, 0.3]], columns=["G1", "G2"])
+        fit_vae(vae, df, loss=loss, beta_schedule=[(0.0, 1), (0.5, 1)], progress=False)
+
+        self.assertEqual(sorted(set(seen)), [0.0, 0.5])
 
     def test_fit_vae_accepts_dataloader(self):
         vae = BaseVAE(features=["G1", "G2"], latent_dim=1)

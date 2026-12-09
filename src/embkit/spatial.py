@@ -120,7 +120,10 @@ def neighborhood_aggregate(X: Matrix, coords: np.ndarray, k: int = 6, kernel: st
         sigma: Gaussian width (see :func:`neighborhood_weights`).
         include_self: Add each row to its own neighbourhood.
         groups: Optional group label per row (e.g. slide); neighbours are then
-            searched within each group only, so slides do not mix.
+            searched within each group only, so slides do not mix. A group with
+            fewer than ``k + 1`` rows uses as many neighbours as it has, and a
+            group with a single row has no neighbours so its row is all zeros
+            (unless ``include_self``, in which case it is the row itself).
 
     Returns:
         Matrix of the same shape as ``X`` (sparse in, sparse out).
@@ -135,7 +138,14 @@ def neighborhood_aggregate(X: Matrix, coords: np.ndarray, k: int = 6, kernel: st
     agg = sp.lil_matrix(X.shape) if sp.issparse(X) else np.zeros(X.shape, dtype=float)
     for g in np.unique(groups):
         rows = np.flatnonzero(groups == g)
-        agg[rows] = neighborhood_aggregate(X[rows], coords[rows], k, kernel, sigma, include_self)
+        if rows.size == 1:
+            # no within-group neighbour exists; only the row itself can contribute
+            if include_self:
+                agg[rows] = X[rows]
+            continue
+        # a small slide must degrade to fewer neighbours rather than abort the aggregation
+        kg = min(int(k), rows.size - 1)
+        agg[rows] = neighborhood_aggregate(X[rows], coords[rows], kg, kernel, sigma, include_self)
     return agg.tocsr() if sp.issparse(X) else agg
 
 
@@ -234,25 +244,34 @@ class SpatialBlockSampler(Sampler[List[int]]):
         self._members = [np.flatnonzero(labels == g) for g in np.unique(labels)]
         self._trees = [NearestNeighbors().fit(self.coords[m]) for m in self._members]
         self._group_of = labels
+        self._batches, self._batches_epoch = None, None
+
+    def _epoch_batches(self) -> List[List[int]]:
+        if self._batches_epoch != self._epoch:
+            rng = np.random.default_rng(self.seed + self._epoch)
+            unseen = np.ones(len(self.coords), dtype=bool)
+            batches = []
+            for seed_spot in rng.permutation(len(self.coords)):
+                if not unseen[seed_spot]:
+                    continue
+                g = self._group_of[seed_spot]
+                members = self._members[g]
+                k = min(self.batch_size, len(members))
+                if k < 2:
+                    unseen[members] = False
+                    continue
+                local = self._trees[g].kneighbors(self.coords[seed_spot][None, :], n_neighbors=k,
+                                                  return_distance=False)[0]
+                batch = members[local]
+                unseen[batch] = False
+                batches.append(batch.tolist())
+            self._batches, self._batches_epoch = batches, self._epoch
+        return self._batches
 
     def __len__(self) -> int:
-        return int(sum(np.ceil(len(m) / self.batch_size) for m in self._members))
+        return len(self._epoch_batches())
 
     def __iter__(self) -> Iterator[List[int]]:
-        rng = np.random.default_rng(self.seed + self._epoch)
+        batches = self._epoch_batches()
         self._epoch += 1
-        unseen = np.ones(len(self.coords), dtype=bool)
-        for seed_spot in rng.permutation(len(self.coords)):
-            if not unseen[seed_spot]:
-                continue
-            g = self._group_of[seed_spot]
-            members = self._members[g]
-            k = min(self.batch_size, len(members))
-            if k < 2:
-                unseen[members] = False
-                continue
-            local = self._trees[g].kneighbors(self.coords[seed_spot][None, :], n_neighbors=k,
-                                              return_distance=False)[0]
-            batch = members[local]
-            unseen[batch] = False
-            yield batch.tolist()
+        return iter(batches)

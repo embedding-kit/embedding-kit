@@ -15,7 +15,6 @@ from .vae_loss import (
     LOSS_REGISTRY,
     get_loss,
     # Deprecated free-function API — kept for backwards compatibility
-    net_vae_loss,
     bce_with_logits,
     bce,
     mse,

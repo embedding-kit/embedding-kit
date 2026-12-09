@@ -36,12 +36,27 @@ PROTEIN_LABELS = os.path.join(DATA_DIR, "protein_labels.tsv")
 def load_pair(emb_path: str, label_path: str):
     """Load an embedding matrix and its labels, aligned on the shared sample index.
 
-    Tolerates both writer styles: a file with a header row (``train_vae.py`` writes
-    ``z0..zN``) and one without (``protein_embed.py`` writes bare ``id \t v0 \t ...``).
-    In either case the dimension columns are renamed to ``dim_0..dim_N`` — the names are
-    irrelevant to the analysis, only the values matter.
+    Tolerates both writer styles: a file with a header row (``embkit model train-vae
+    --save-latent`` writes ``sample \t mu_0 ...``) and one without (``train_vae.py``
+    and ``protein_embed.py`` write bare ``id \t v0 \t ...``). The first row is treated
+    as a header whenever its first value field is not a number. In either case the
+    dimension columns are renamed to ``dim_0..dim_N`` — the names are irrelevant to the
+    analysis, only the values matter.
     """
-    emb = pd.read_csv(emb_path, sep="\t", index_col=0, header=None)
+    with open(emb_path, encoding="utf-8") as fh:
+        first = fh.readline().rstrip("\n").split("\t")
+
+    def _is_number(value: str) -> bool:
+        try:
+            float(value)
+            return True
+        except ValueError:
+            return False
+
+    # A header row would either break the fixed-width parse or slip a phantom sample
+    # into the matrix, so sniff the first row instead of trusting the writer.
+    header = len(first) > 1 and not _is_number(first[1])
+    emb = pd.read_csv(emb_path, sep="\t", index_col=0, header=0 if header else None)
     emb.columns = [f"dim_{i}" for i in range(emb.shape[1])]
     emb.index.name = None
     emb = emb.astype("float32")

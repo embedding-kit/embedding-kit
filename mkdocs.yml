@@ -5,10 +5,11 @@ nav:
   - Core Concepts: concepts.md
   - Training Guide: training.md
   - CLI Reference: cli.md
+  - Factory: factory.md
   - Examples:
       - GTEx RNA-seq: examples/gtex.md
       - Protein Encoding: examples/protein.md
-      - NetVAE (Pathway): examples/netvae.md
+      - Pathway-Constrained VAE: examples/pathway_vae.md
   - API:
       - Overview: api/index.md
       - Factory:
@@ -17,11 +18,13 @@ nav:
       - Models:
           - Overview: api/models/index.md
           - VAE: api/models/vae.md
-          - RNAVAE: api/models/rna_vae.md
-          - NetVAE: api/models/net_vae.md
+          - Pair Prediction: api/models/pair.md
           - Gaussian HMM: api/models/hmm.md
       - Training:
           - Optimize: api/optimize.md
+      - Datasets: api/datasets.md
+      - Files: api/files.md
+      - Utilities: api/utilities.md
       - Preprocessing:
           - Reference: api/preprocessing.md
           - Assay Data Guide: guides/assay_preprocessing.md

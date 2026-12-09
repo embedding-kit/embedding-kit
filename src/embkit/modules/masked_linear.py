@@ -46,6 +46,7 @@ class MaskedLinear(nn.Module):
             mask = mask.to(self.linear.weight.device, self.linear.weight.dtype)
 
         self.register_buffer("mask", mask, persistent=True)
+        self.clamp_masked_weights()
 
     @property
     def in_features(self) -> int:

@@ -56,8 +56,7 @@ class VAE(nn.Module):
     per-sample embedding (``mu``), and the :meth:`to_dict`/:meth:`from_dict`
     contract that lets a trained model be saved and rebuilt through the factory.
 
-    Concrete models (e.g. :class:`BaseVAE` for plain expression data, or
-    :class:`~embkit.models.vae.net_vae.NetVAE` for pathway-constrained data)
+    Concrete models (e.g. :class:`BaseVAE` for plain expression data)
     configure the encoder/decoder to fit their use case.
     """
 
@@ -70,8 +69,7 @@ class VAE(nn.Module):
         ``logvar``) and can reconstruct the input from it. This base class just
         pairs an :class:`~embkit.models.vae.encoder.Encoder` with a
         :class:`~embkit.models.vae.decoder.Decoder`; the concrete variants
-        (e.g. :class:`~embkit.models.vae.net_vae.NetVAE`) configure those parts
-        for a specific use case.
+        configure those parts for a specific use case.
 
         Parameters:
             encoder: The encoder mapping input features to the latent space.
@@ -174,14 +172,21 @@ class VAE(nn.Module):
         Returns:
             A dictionary containing the audit results.
         """
+        # Composed models (e.g. a conv VAE built from an encoder/decoder pair) do not
+        # carry a feature-name list, so fall back to the encoder's input width.
+        features = getattr(self, "features", None)
+        features_count = len(features) if features is not None else None
+        if features_count is None and self.encoder is not None:
+            features_count = getattr(self.encoder, "feature_dim", None)
+
         report = {
             "model_type": self.__class__.__name__,
-            "features_count": len(self.features),
+            "features_count": features_count,
             "healthy": True,
             "issues": []
         }
 
-        # 1. Parameter Health (NaNs/Infs) & Weight Norm Audit
+        # Parameter Health (NaNs/Infs) & Weight Norm Audit
         weight_norms = []
         for name, param in self.named_parameters():
             if torch.isnan(param).any():
@@ -202,18 +207,66 @@ class VAE(nn.Module):
                 report["healthy"] = False
                 report["issues"].append(f"Extremely high weight norm detected ({report['weight_norm_max']:.2f}). Potential gradient explosion.")
 
-        # 3. Mandatory Deep Audit (Manifold health)
-        if self.encoder is not None:
-            deep_audit = self._deep_integrity_check()
-            report["deep_audit"] = deep_audit
-            if deep_audit.get("collapsed", False):
-                report["healthy"] = False
-                report["issues"].append("Latent space collapse detected (dead units).")
-            if deep_audit.get("reconstruction_mse", 0) > 100: # High MSE for normalized data
-                 report["healthy"] = False
-                 report["issues"].append(f"Extremely high reconstruction MSE ({deep_audit['reconstruction_mse']:.4f}).")
-
+        self._audit_masked_layers(report)
         return report
+
+    def _audit_masked_layers(self, report: Dict[str, Any]) -> None:
+        """Audit every masked layer for sparsity and mask leakage.
+
+        A masked layer keeps a binary ``mask`` buffer next to a ``linear`` weight
+        matrix, and the mask is only meaningful if the weights outside it stayed
+        zero. Any non-zero weight there means a gradient update bypassed the mask,
+        so the structural constraint the model was built to enforce is no longer
+        real. Adds a ``sparsity_audit`` entry per valid masked layer to *report*
+        and marks the report unhealthy when leakage or a non-finite mask is found.
+        """
+        layer_audit = []
+        for name, module in self.named_modules():
+            weight = getattr(getattr(module, "linear", None), "weight", None)
+            mask = getattr(module, "mask", None)
+            if weight is None or mask is None or mask.shape != weight.shape:
+                continue
+
+            if not torch.isfinite(mask).all():
+                report["healthy"] = False
+                report["issues"].append(
+                    f"Non-finite mask detected in masked layer: {name or type(module).__name__}"
+                )
+                continue
+
+            # Snapshot as-is; the audit must read the parameters, not a clamped copy.
+            weights = weight.detach()
+            leakage_sum = float(torch.sum(torch.abs(weights * (1.0 - mask))))
+            effective_weights = weights * mask
+
+            num_params = weights.numel()
+            raw_nonzero = int(torch.count_nonzero(weights))
+            eff_nonzero = int(torch.count_nonzero(effective_weights))
+
+            is_healthy = eff_nonzero > 0
+            if leakage_sum > 1e-7:  # numerical tolerance for float32
+                is_healthy = False
+                report["healthy"] = False
+                report["issues"].append(
+                    f"Weight leakage detected in masked layer '{name or type(module).__name__}' "
+                    f"(leakage_sum={leakage_sum:.2e}). Weight updates bypassed the mask."
+                )
+            if eff_nonzero == 0:
+                report["healthy"] = False
+                report["issues"].append(f"Zero effective weights in masked layer: {name}")
+
+            layer_audit.append({
+                "layer": name or type(module).__name__,
+                "in_features": int(module.linear.in_features),
+                "out_features": int(module.linear.out_features),
+                "raw_sparsity": 1.0 - (raw_nonzero / num_params),
+                "effective_sparsity": 1.0 - (eff_nonzero / num_params),
+                "leakage_sum": leakage_sum,
+                "is_healthy": is_healthy,
+            })
+
+        if layer_audit:
+            report["sparsity_audit"] = layer_audit
 
     def refresh_masks(self, device: Optional[torch.device] = None) -> None:
         """
@@ -236,37 +289,6 @@ class VAE(nn.Module):
                 except Exception as e:
                     logger.debug(f"Failed to refresh mask on {module}: {e}")
 
-    def _deep_integrity_check(self) -> Dict[str, Any]:
-        """Internal helper for deep integrity checks involving forward passes."""
-        # Using a small batch of random data for generic VAE checks
-        self.eval()
-        device = next(self.parameters()).device
-        dummy_input = torch.randn(100, len(self.features), device=device)
-        
-        with torch.no_grad():
-            res = self.encoder(dummy_input)
-            recon = self.decoder(res.mu) if self.decoder is not None else None
-
-        # Check for latent collapse (dead units)
-        variances = torch.var(res.mu, dim=0).cpu().numpy()
-        dead_units = int(np.sum(variances < 1e-6))
-        
-        latent_dim = res.mu.shape[1]
-        
-        results = {
-            "latent_dim": latent_dim,
-            "dead_units": dead_units,
-            "collapsed": (dead_units == latent_dim),
-            "latent_variance_mean": float(np.mean(variances)),
-            "latent_variance_max": float(np.max(variances))
-        }
-        
-        if recon is not None:
-            mse = torch.mean((dummy_input - recon)**2).item()
-            results["reconstruction_mse"] = float(mse)
-            
-        return results
-
 
 
 @nn_module
@@ -285,8 +307,8 @@ class BaseVAE(VAE):
     log-variance, and the sampled latent vector. :meth:`encode` returns ``mu``
     directly, which is the stable per-sample embedding vector used downstream.
 
-    Subclasses like :class:`~embkit.models.vae.net_vae.NetVAE` add structure
-    (e.g. pathway-based connection constraints) on top of this base model.
+    Subclasses add structure (e.g. pathway-based connection constraints applied
+    through masked layers) on top of this base model.
     """
 
     def __init__(

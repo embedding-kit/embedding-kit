@@ -75,11 +75,3 @@ VAE(features, latent_dim, encoder_layers, decoder_layers)
   forward(x) -> recon, mu, logvar, z
   encode(x)  -> z   (no_grad)
 ```
-
-### RNAVAE
-
-A VAE tuned for RNA-seq data. The encoder applies `BatchNorm + ReLU` to the latent heads (mu, logvar), constraining them to non-negative values. It has a built-in `fit()` method with beta warmup and early stopping.
-
-
-
-

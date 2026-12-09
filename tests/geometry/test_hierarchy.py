@@ -50,6 +50,14 @@ class TestClusterTree(unittest.TestCase):
         with self.assertRaises(ValueError):
             H.cluster_tree(z, labels, root="nope")
 
+    def test_coincident_centroids_are_kept(self):
+        z = np.concatenate([np.zeros((10, 2)), np.zeros((10, 2)), np.full((10, 2), 5.0)])
+        labels = ["a"] * 10 + ["b"] * 10 + ["c"] * 10
+        tree = H.cluster_tree(z, labels, root="a")
+        self.assertEqual(set(tree["parents"]), {"a", "b", "c"})
+        self.assertEqual(tree["parents"]["b"], "a")
+        self.assertEqual(tree["edge_length"]["b"], 0.0)
+
 
 class TestGraphPseudotime(unittest.TestCase):
     def test_increases_along_line(self):
