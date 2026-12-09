@@ -148,7 +148,7 @@ embkit model encode INPUT_PATH MODEL_PATH [OPTIONS]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--normalize`, `-n` | `none` | Pre-normalization to apply: `none`, `expMinMax` |
+| `--normalize`, `-n` | `none` | Pre-normalization to apply: `none`, `expMinMax`, `minMax` |
 | `--out`, `-o` | `embedding.tsv` | Output TSV path |
 
 **Example**

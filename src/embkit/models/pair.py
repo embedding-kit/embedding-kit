@@ -34,7 +34,7 @@ class PairPredictor(nn.Module):
         input_dim = item_dim + item_dim + context_dim
 
         self.pair_predict = nn.Sequential(
-            nn.BatchNorm1d( input_dim, dtype=dtype),
+            nn.LayerNorm( input_dim, dtype=dtype),
             nn.Linear( input_dim, learning_dim, dtype=dtype ), nn.ReLU(),
             nn.Dropout(0.2),
             nn.Linear( learning_dim, learning_dim, dtype=dtype), nn.ReLU(),
