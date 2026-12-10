@@ -4,8 +4,15 @@ import statistics
 
 from scipy.spatial import distance
 
-__all__ = ['rmsd', 'eucpair', 'mhat']
+__all__ = ['mse', 'rmsd', 'eucpair', 'mhat']
 
+
+def mse(P, Q):
+    """
+    Calculates the Mean Squared Error (MSE) between two sets of vectors P and Q.
+    P and Q must have the same shape (N, D), where N is the number of points and D is the dimension.
+    """
+    return np.mean((P - Q) ** 2)
 
 def rmsd(P, Q):
     """

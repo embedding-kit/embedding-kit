@@ -1,5 +1,5 @@
 from .alignment import foscttm, match_recall_at_k, modality_mixing, modality_entropy
-from .distance import rmsd, eucpair, mhat
+from .distance import mse, rmsd, eucpair, mhat
 from .neighbors import label_transfer_knn, transfer_labels, label_purity, batch_mixing
 from .reconstruction import (
     mse_per_feature,
@@ -11,7 +11,7 @@ from .reconstruction import (
 
 __all__ = [
     # distance
-    'rmsd', 'eucpair', 'mhat',
+    'mse', 'rmsd', 'eucpair', 'mhat',
     # alignment
     'foscttm', 'match_recall_at_k', 'modality_mixing', 'modality_entropy',
     # neighbors
