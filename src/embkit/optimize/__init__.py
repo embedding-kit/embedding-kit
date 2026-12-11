@@ -180,7 +180,7 @@ def _run_training_phases(
     return last_loss
 
 
-def fit(model, X: Union[torch.Tensor, Dataset, DataLoader],
+def fit(model, X: Union[pd.DataFrame, torch.Tensor, Dataset, DataLoader],
     y: Optional[torch.Tensor] = None, 
         epochs: int = 20, 
         lr: Optional[float] = 1e-3, 
@@ -196,7 +196,10 @@ def fit(model, X: Union[torch.Tensor, Dataset, DataLoader],
     """
     General training loop for a PyTorch model.
 
-    X: Tensor, Dataset, or DataLoader. If Tensor, y must be provided.
+    X: DataFrame, Tensor, Dataset, or DataLoader. If X is a DataFrame or
+    Tensor, y must be provided and batches are (inputs, targets) pairs.
+    If X is a Dataset, it must yield (inputs, targets) pairs, where inputs
+    may itself be a tuple (e.g. for multi-branch models).
 
     """
 
@@ -218,19 +221,30 @@ def fit(model, X: Union[torch.Tensor, Dataset, DataLoader],
     history = _ensure_history(model, ["loss"])
     history["loss"].clear()
 
-    if isinstance(X, torch.Tensor):
+    if isinstance(X, pd.DataFrame):
+        if y is None:
+            raise ValueError("y is required when X is a DataFrame")
+        x_tensor = torch.as_tensor(X.to_numpy(copy=True), dtype=torch.float32)
+        dataset = TensorDataset(x_tensor, y)
+        dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, pin_memory=pin_memory)
+    elif isinstance(X, torch.Tensor):
         if y is None:
             raise ValueError("y is required when X is a tensor")
         dataset = TensorDataset(X, y)
         dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, pin_memory=pin_memory)
-    elif isinstance(X, pd.DataFrame):
-        dataloader = dataframe_loader(X, batch_size=batch_size, shuffle=shuffle, device=device)
     elif isinstance(X, Dataset):
+        if len(X) > 0:
+            sample = X[0]
+            if not isinstance(sample, tuple) or len(sample) != 2:
+                raise ValueError(
+                    "Dataset must yield (inputs, targets) pairs, "
+                    f"got an item of type {type(sample).__name__}"
+                )
         dataloader = DataLoader(X, batch_size=batch_size, shuffle=shuffle, pin_memory=pin_memory)
     elif isinstance(X, DataLoader):
         dataloader = X
     else:
-        raise TypeError("X must be a Tensor, Dataset, or DataLoader")
+        raise TypeError("X must be a DataFrame, Tensor, Dataset, or DataLoader")
 
     phases = _resolve_phases(epochs=epochs, beta=None, beta_schedule=None)
 
