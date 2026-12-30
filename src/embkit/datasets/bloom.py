@@ -78,6 +78,8 @@ class DatasetKeyBloom(Dataset):
             # the key via hash_sha256 internally).
             for row in dataset:
                 self._bloom.add(self._key_func(row))
+            if bloom_file is not None:
+                self._bloom.save(bloom_file)
         self._size = self._bloom.size_in_bits
         self._dataset = dataset
         self._bloom_file = bloom_file
