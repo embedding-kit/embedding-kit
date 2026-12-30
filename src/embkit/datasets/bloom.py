@@ -6,6 +6,7 @@ Public classes:
 - :class:`DatasetKeyBloom` — per-dataset key membership (Bloom filter).
 """
 
+import os
 from hashlib import sha256
 from typing import Any, Callable, Optional
 from torch.utils.data import Dataset
@@ -63,7 +64,7 @@ class DatasetKeyBloom(Dataset):
         # rbloom requires an integer hash; fold user keys through sha256.
         # Applied to the KEY (not the row) at both add-time and query-time.
         self._rbloom_hash = hash_sha256
-        if bloom_file is not None:
+        if bloom_file is not None and os.path.exists(bloom_file):
             self._bloom = Bloom.load(bloom_file, self._rbloom_hash)
         else:
             self._bloom = Bloom(
@@ -79,6 +80,7 @@ class DatasetKeyBloom(Dataset):
                 self._bloom.add(self._key_func(row))
         self._size = self._bloom.size_in_bits
         self._dataset = dataset
+        self._bloom_file = bloom_file
 
     def has(self, row: Any) -> bool:
         """True (possibly with a small false-positive rate) if the row's key was added.
@@ -91,8 +93,12 @@ class DatasetKeyBloom(Dataset):
     def __contains__(self, row: Any) -> bool:
         return self.has(row)
 
-    def save(self, bloom_file: str) -> None:
-        self._bloom.save(bloom_file)
+    def save(self, bloom_file: Optional[str]) -> None:
+        if bloom_file is not None:
+            self._bloom.save(bloom_file)
+        else:
+            if self._bloom_file is not None:
+                self._bloom.save(self._bloom_file)
 
     def size_in_bits(self) -> int:
         return self._size
